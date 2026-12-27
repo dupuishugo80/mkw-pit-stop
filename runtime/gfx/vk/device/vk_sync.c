@@ -11,6 +11,7 @@
 // Side effects written after GPU completion, as MacNativeGames does: games/totk/third_party/d2r_gfx/gfx/nvn/hle_nvn.c:7-9
 // (https://github.com/ly05010419/MacNativeGames @ b75be8cfa704df3701e86130c8ced268e79d6b11, MIT, Copyright (c) 2026
 // jhaizhou; origin d2r-mobile).
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -535,6 +536,47 @@ void vk_sync_start(void) {
     plat_mutex_unlock(&start_lock);
 }
 
+// MKW_CB_FAIL=<n> (a test, default 0): every nth command buffer begin reports out of memory once, and every nth chunk of
+// MKW_REPLAY_PAR once at its end; negative: the second try fails too.
+int vk_cb_fail_now(int again) {
+    static int every = INT_MIN;
+    static volatile int32_t n;
+    int e = __atomic_load_n(&every, __ATOMIC_RELAXED);
+    if (e == INT_MIN) {
+        const char *v = cfg_get("MKW_CB_FAIL");
+        char *end;
+        long x = v ? strtol(v, &end, 10) : 0;
+        if (v && *v && (*end || end == v || x < -1000000 || x > 1000000))
+            rt_log("vk: MKW_CB_FAIL=%s is not a count from -1000000 to 1000000: off", v), x = 0;
+        __atomic_store_n(&every, e = (int)x, __ATOMIC_RELAXED);
+        if (e) rt_log("vk: every %dth command buffer recording fails%s (MKW_CB_FAIL, a test)", abs(e), e < 0 ? ", twice" : "");
+    }
+    if (!e) return 0;
+    if (again) return e < 0;
+    return plat_inc32(&n) % abs(e) == 0;
+}
+
+// vkBeginCommandBuffer whose failure is not ignored: the driver takes the buffer's memory here, and with none left it
+// used to be recorded into all the same. relieve: memory is freed first (vk_mem_relieve; not for a caller inside
+// cmd_lock or on the present thread), then it is begun once more. Still failing, the buffer keeps the driver's error and
+// its vkEndCommandBuffer returns it: the caller leaves that part out. The idea of a second try is PS5_Mariachii's
+// (GPL-3.0, the idea only), whose reset releases the pool's memory; RADV ignores that flag, so ours frees elsewhere.
+VkResult vk_cb_begin(VkCommandBuffer cb, const char *what, int relieve) {
+    static volatile int32_t n_logged;
+    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VkResult r = vk_cb_fail_now(0) ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkBeginCommandBuffer(cb, &bi);
+    if (r == VK_SUCCESS) return r;
+    VkResult first = r;
+    if (relieve) vk_mem_relieve(16ull << 20, "a command buffer");
+    vkResetCommandBuffer(cb, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT);
+    r = vkBeginCommandBuffer(cb, &bi);
+    if (plat_inc32(&n_logged) <= 32)
+        rt_log("vk: %s: vkBeginCommandBuffer failed (%d), the second try %s", what, (int)first,
+               r == VK_SUCCESS ? "worked" : "failed too");
+    return r;
+}
+
 // The index of a command buffer the GPU no longer uses, claimed for value `fence`. Called with sub_lock held; may move
 // slots[].
 static int claim_slot(VkCtx *c, uint64_t fence) {
@@ -588,9 +630,7 @@ static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) {
     if (!vk_mem_mirror_pending()) return VK_NULL_HANDLE;
     int i = claim_slot(c, fence);   // before reading slots: the claim may move it
     VkCommandBuffer cb = slots[i].cb;
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(cb, &bi);
+    vk_cb_begin(cb, "a part's prologue", 1);
     if (vk_guard_on()) vk_guard_cb_begin(cb);
     int pair = vk_ts_open(cb);
     vk_mem_mirror_prologue(cb);
@@ -665,12 +705,10 @@ VkCommandBuffer vk_sync_split_with(const VkCommandBuffer *extra, int nextra) {
     if (nextra && vk_ts_pending()) {
         int ti = claim_slot(c, cur_fence);   // first, on its own: it may move slots (cb was read before)
         tail = slots[ti].cb;
-        VkCommandBufferBeginInfo tbi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-        vkBeginCommandBuffer(tail, &tbi);
+        vk_cb_begin(tail, "a part's end timestamp", 1);
         if (vk_guard_on()) vk_guard_cb_begin(tail);
         vk_ts_end(tail, cur_fence);
-        vkEndCommandBuffer(tail);
+        if (vkEndCommandBuffer(tail) != VK_SUCCESS) tail = VK_NULL_HANDLE;   // only the part's GPU time is lost
     } else {
         vk_ts_end(cb, cur_fence);   // with chunks but untimed, this only forgets the part's (unused) pair
     }
@@ -729,10 +767,8 @@ split_next:;
     vk_mem_note_submit(++part_val);   // objects destroyed from here on may be in use by the part just submitted
     if (ss) k0 = kern_now_ns();
     CmdSlot *s = take_slot(c, cur_fence);   // the submitted part keeps its slot until the value is reached
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     if (ss) q1 = kern_now_ns(), ss_ns[SS_SPLIT_CLAIM] += q1 - k0, k0 = q1;
-    vkBeginCommandBuffer(s->cb, &bi);
+    vk_cb_begin(s->cb, "a part", 1);
     if (ss) ss_ns[SS_SPLIT_BEGIN] += kern_now_ns() - k0;
     if (vk_guard_on()) vk_guard_cb_begin(s->cb);
     vk_ts_begin(s->cb);
@@ -768,10 +804,8 @@ uint64_t vk_sync_submit(const uint64_t *handles, int n) {
     cur_fence = fence;
     vk_mem_recording(fence);
     CmdSlot *s = take_slot(c, fence);
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     uint64_t t0 = perf_begin();
-    vkBeginCommandBuffer(s->cb, &bi);
+    vk_cb_begin(s->cb, "a submission", 1);
     if (vk_guard_on()) vk_guard_cb_begin(s->cb);
     vk_ts_begin(s->cb);
     rec_begin(s->cb);

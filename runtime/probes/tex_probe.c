@@ -1179,11 +1179,12 @@ static int test_astc_inline(pool_t *tp, pool_t *phys) {
            (unsigned long long)(c1[VK_ASTC_COPY_INLINE] - c0[VK_ASTC_COPY_INLINE]),
            (unsigned long long)(c1[VK_ASTC_COPY_PART_WAITS] - c0[VK_ASTC_COPY_PART_WAITS]));
     GCHECK(!bad[0], "serial replay: %u of 256 blocks of the inline copies are not the reference's", bad[0]);
+    // (the picture before the counts: MKW_CB_FAIL=1 records each chunk twice, which counts its copies twice)
+    GCHECK(!bad[1], "chunked replay: %u of 256 blocks of the inline copies are not the reference's", bad[1]);
     GCHECK(c2[VK_ASTC_COPY_INLINE] - c1[VK_ASTC_COPY_INLINE] == 4 && c2[VK_ASTC_COPY_CHUNK_HELD] > c1[VK_ASTC_COPY_CHUNK_HELD],
            "chunked replay: %llu inline copies (want 4), %llu held in a chunk (want some: was it recorded in chunks?)",
            (unsigned long long)(c2[VK_ASTC_COPY_INLINE] - c1[VK_ASTC_COPY_INLINE]),
            (unsigned long long)(c2[VK_ASTC_COPY_CHUNK_HELD] - c1[VK_ASTC_COPY_CHUNK_HELD]));
-    GCHECK(!bad[1], "chunked replay: %u of 256 blocks of the inline copies are not the reference's", bad[1]);
     g_gpu_checks += 7;
     printf("probe-vkmem: inline ASTC copy: 4 copies decoded in the replay's command buffer serially (%llu part waits for "
            "the staging cap) and 4 in chunks (%llu held for the submission), every block the upload batch's; a whole "
