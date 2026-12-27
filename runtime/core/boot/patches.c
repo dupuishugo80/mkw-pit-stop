@@ -22,6 +22,7 @@
 #include "hacks.h"
 #include "hud_layouts.h"
 #include "host.h"
+#include "road_score.h"
 #include "texheap_hooks.h"
 #include "version.h"
 #include "vk.h"
@@ -47,6 +48,7 @@
 #define TEXHEAP_FREE_HOST 0xdb0  // patch page offset of host_texheap_free (set texheap, all versions)
 #define TEXHEAP_INIT_HOST 0xda0  // patch page offset of host_texheap_init (set texheap, all versions)
 #define MOTION_BUDGET_HOST 0xd10 // shared-memory budget for the motion bake (1.8.0/1.9.0)
+#define ROAD_SCORE_HOST 0xcf0    // patch page offset of host_road_score (set roadscore, 1.9.0)
 #define PANE_MATRIX_HOST 0xdf0   // patch page offset of host_pane_matrix (set aspect, 1.8.0), below race_scene.c's
                                  // 0xe00-0xef0: race_scene.c, one per node (RT_RACE_HOST)
 // The guest functions the sets call or recognise, per game version (version.h; 1.0.0: main+0x233358 RenderBuffer
@@ -1309,6 +1311,59 @@ static void host_texheap_alloc(Cpu *c) {
     }
 }
 
+// The road score in host code (road_score.c, set roadscore, MKW_ROAD_SCORE; "ab": the game's own in the off blocks).
+// MKW_ROAD_SCORE_CHECK=1 runs both, keeps the game's result and counts those that differ in any bit.
+static float road_pow15(void *ctx, float t) {
+    static uint64_t fn;   // the game's powf: the host's may round its last bit another way
+    if (!fn && !(fn = ldr_symbol("powf"))) rt_fatal("patches: the game's powf not found");
+    Cpu *c = ctx;
+    ret_s(c, t);
+    c->v[1] = 0x3fc00000u;   // 1.5f
+    rt_call(c, fn, 0);
+    return arg_s(c, 0);
+}
+
+static void host_road_score(Cpu *c) {
+    static int mode = -1, check = -1;
+    static uint64_t calls, wrong;
+    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED), k = __atomic_load_n(&check, __ATOMIC_RELAXED);
+    if (k < 0) {
+        __atomic_store_n(&mode, m = rt_knob("ROAD_SCORE", "1"), __ATOMIC_RELAXED);
+        __atomic_store_n(&check, k = rt_knob("ROAD_SCORE_CHECK", "0"), __ATOMIC_RELAXED);
+        rt_log("patches: road score in host code (MKW_ROAD_SCORE)%s", k ? ", checked against the game's" : "");
+    }
+    uint64_t fn = rt_main_addr(rt_version()->road_score_fn);
+    if (!RT_KNOB_ON(m)) {
+        rt_call(c, fn, 0);
+        return;
+    }
+    float a[6];
+    for (int i = 0; i < 6; i++) a[i] = arg_s(c, i);
+    uint64_t scene = **(uint64_t **)(uintptr_t)rt_main_addr(rt_version()->road_scene_got);
+    uint64_t roads = *(const uint64_t *)(uintptr_t)(scene + 0x80);
+    float score = road_score(a, roads, road_pow15, c, 1);
+    if (k) {
+        for (int i = 0; i < 6; i++) {
+            uint32_t b;
+            memcpy(&b, &a[i], 4);
+            c->v[i] = b;
+        }
+        rt_call(c, fn, 0);
+        uint32_t host, guest = (uint32_t)c->v[0];
+        memcpy(&host, &score, 4);
+        uint64_t n = __atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED);
+        if (host != guest) {
+            uint64_t w = __atomic_add_fetch(&wrong, 1, __ATOMIC_RELAXED);
+            if (w <= 8) rt_log("road score: %08x, the game's %08x (call %llu)", host, guest, (unsigned long long)n);
+        }
+        if (!(n & (n - 1)) || n % 10000 == 0)
+            rt_log("road score: %llu calls checked, %llu differ", (unsigned long long)n,
+                   (unsigned long long)__atomic_load_n(&wrong, __ATOMIC_RELAXED));
+        return;
+    }
+    ret_s(c, score);
+}
+
 void rt_patch_hosts(void) {
     const RtGame *g = rt_game();
     if (g->npatch_sets) zstd_patch_hosts(g->patch_page);
@@ -1331,6 +1386,8 @@ void rt_patch_hosts(void) {
         rt_register_host(g->patch_page + TEXHEAP_FREE_HOST, host_texheap_free);
         rt_register_host(g->patch_page + TEXHEAP_ALLOC_HOST, host_texheap_alloc);
     }
+    if (g->npatch_sets && rt_version()->road_score_fn)
+        rt_register_host(g->patch_page + ROAD_SCORE_HOST, host_road_score);
     if (g->npatch_sets) rt_register_host(g->patch_page + MOTION_BUDGET_HOST, host_motion_budget);
     if (g->npatch_sets) frame_rate_host(g->patch_page);
     if (g->npatch_sets) race_scene_host(g->patch_page);

@@ -112,3 +112,14 @@ def test_decrypted_exefs_patches_and_complete_allocator_coverage(number):
             assert hooked <= found
             # Reset has one internal free in every version; all three allocations are external and hooked.
             assert len(found - hooked) == (1 if kind == "free" else 0)
+
+
+def test_road_score_host_matches_original_callee_and_patch_page():
+    fields = version_fields(190)
+    source = (ROOT / "runtime/core/boot/patches.c").read_text()
+    slot = int(re.search(r"#define ROAD_SCORE_HOST (0x[0-9a-f]+)", source)[1], 16)
+    ((pc, old, new),) = sites(190, "roadscore")
+    assert bl_target(pc, old) == fields["road_score_fn"]
+    pc2, old2, new2 = sites(190, "texheap")[0]
+    page = bl_target(pc2, new2) - int(re.search(r"#define TEXHEAP_INIT_HOST (0x[0-9a-f]+)", source)[1], 16)
+    assert bl_target(pc, new) == page + slot

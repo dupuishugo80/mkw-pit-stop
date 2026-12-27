@@ -208,6 +208,8 @@ static const RtVersion versions[] = {
         .ai_driver_thunk = 0x4ac3c0,
         .com_level_set = 0x49fac0,
         .survival_checkpoint = 0xb61260,
+        .road_score_fn = 0x2183410,
+        .road_scene_got = 0x3701830,
         .camera_service = 0x37becf8,
         .race_events = RACE_EVENTS(0x35715e8, 0x3576a70, 0x357c788, 0x356d3c8, 0x35711a8, 0x356bc90, 0x356bde0,
                                    0x3579848, 0x357b498, 0x356eea0, 0x3572b70, 0x356ff38, 0x3566db8, 0x3571448),

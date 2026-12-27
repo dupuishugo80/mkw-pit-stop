@@ -489,6 +489,8 @@ static const CfgRow rows[] = {
     K("RESOLVE_CHECK"),
     K("REUP_CENSUS"),
     K("REUP_SAME"),
+    K("ROAD_SCORE"),
+    K("ROAD_SCORE_CHECK"),
     K("ROMFS"),
     K("ROMFS_MODS"),
     K("ROMFS_PATCHES"),
