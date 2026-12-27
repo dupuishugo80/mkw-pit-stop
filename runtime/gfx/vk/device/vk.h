@@ -887,6 +887,8 @@ VkCommandBuffer vk_sync_split(void);
 // submitted right after the part, in order, before the next part; they are ended here.
 #define VK_SPLIT_EXTRA 64
 VkCommandBuffer vk_sync_split_with(const VkCommandBuffer *extra, int nextra);
+VkResult vk_cb_begin(VkCommandBuffer cb, const char *what, int relieve);   // begun, once more if it fails (vk_sync.c)
+int vk_cb_fail_now(int again);   // MKW_CB_FAIL: 1 when this recording is to be counted as failed
 // MKW_PASS_TIMING (vk_passtime.c): GPU timestamps around render passes, summed by pass size.
 int vk_pt_on(void);
 void vk_pt_mark(VkCommandBuffer cb, uint32_t key);   // outside a pass; key: w << 16 | h of the pass beginning, else 0

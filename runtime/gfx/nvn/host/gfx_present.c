@@ -1120,9 +1120,7 @@ static void present_image_ex(VkImage src, VkImageLayout layout, VkFormat fmt, in
 
     VkCommandBuffer cb = g_cb[slot];
     vkResetCommandBuffer(cb, 0);
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(cb, &bi);
+    vk_cb_begin(cb, "the present", 0);
     VkImage dst = g_sc_img[idx];
     // #43 and #50 (RADV) hung on this thread's submission with every earlier mark finished: this one says whether the
     // GPU reached it and got through the swapchain image's transition and clear
@@ -1223,7 +1221,9 @@ static void present_image_ex(VkImage src, VkImageLayout layout, VkFormat fmt, in
     vk_crumb_end(cb, VK_CRUMB_OP, tail);
     sync_barrier(cb, dst, last, g_headless ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                  last_stage, last_write, VK_PIPELINE_STAGE_2_NONE, 0);
-    vkEndCommandBuffer(cb);
+    VkResult er = vkEndCommandBuffer(cb);
+    static int warned;
+    if (er != VK_SUCCESS && !warned++) rt_log("vk: the present's command buffer recording failed (%d)", (int)er);
 
     VkSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_acquire[slot],
                                   .stageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT};

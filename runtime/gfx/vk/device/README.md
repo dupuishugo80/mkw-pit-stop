@@ -14,7 +14,7 @@ submits and fences, present.
 | `vk_rec.h`, `vk_rec.c`, `vk_rec_cmds.c`, `vk_rec_int.h` | Recorder thread: the replay's `vkCmd*` calls are made by another thread in the same order; `vk_rec.c` holds the ring, the thread and the fixed-size commands, `vk_rec_cmds.c` the ones with arrays and the extension ones, and the descriptor set writes by update template the replay hands over (`MKW_REC_SET_WRITE`), and the internal header what they share |
 | `vk_rec_reuse.h`, `vk_rec_reuse.c` | `MKW_REUSE`: the command buffer's bound state by slots, capture of a draw's packets and their re-emission to the ring |
 | `vk_rec_diff.h`, `vk_rec_diff.c` | `MKW_REC_DIFF=1` (measurement): how much of each submit's resolved commands repeats an earlier one, per packet and per draw span |
-| `vk_sync.c` | Submits, fences, timeline semaphore and completion thread |
+| `vk_sync.c` | Submits, fences, timeline semaphore and completion thread; `vk_cb_begin` begins a command buffer and, out of memory, frees some and begins again (`MKW_CB_FAIL=<n>` makes every nth fail, a test) |
 | `vk_sync_ts.c`, `vk_sync_ts.h` | GPU time of each part of a submit (`MKW_TRACE=perf`), for `vk_sync.c` |
 | `vk_fsr.c` | AMD FSR 1 at present time when the window is larger than the game's output |
 | `vk_hdr_ui.c` | The F1 menu on an HDR10 swapchain: drawn into an RGBA8 image and blended onto the game's PQ picture at the system's paper white (`runtime/shaders/hdr/hdr_ui.frag`; from totk-pc-recomp, MIT) |
