@@ -61,8 +61,43 @@ static uint64_t make_handle(const uint8_t *a, size_t na, const uint8_t *b, size_
     memcpy(m + 16 + n, &end, 8);
     return (uint64_t)(uintptr_t)(m + 8);
 }
-uint64_t nvn_stream_handle2(const uint8_t *a, size_t na, const uint8_t *b, size_t nb) { return make_handle(a, na, b, nb); }
-uint64_t nvn_stream_handle(const uint8_t *ops, size_t n) { return make_handle(ops, n, NULL, 0); }
+uint64_t nvn_stream_handle_open(size_t n, uint8_t **ops) {
+    uint8_t *z = calloc(1, n + 1);
+    uint64_t h = make_handle(z, n, NULL, 0);
+    free(z);
+    *ops = (uint8_t *)(uintptr_t)h + 8;
+    return h;
+}
+void nvn_stream_handle_close(uint64_t h) { (void)h; }
+// Recordings held by the order: freed at their last let-go if the game released them meanwhile, as nvn_api_cmd.c does
+typedef struct { uint64_t h; int n, released; } Hold;
+static Hold holds[256];
+static Hold *hold_of(uint64_t h) {
+    for (int i = 0; i < 256; i++)
+        if (holds[i].n && holds[i].h == h) return &holds[i];
+    return NULL;
+}
+void nvn_handle_hold(uint64_t h, int on) {
+    Hold *o = hold_of(h);
+    if (on && !o) {
+        for (o = holds; o->n; o++) assert(o < holds + 255);
+        *o = (Hold){h, 0, 0};
+    }
+    assert(o);
+    o->n += on ? 1 : -1;
+    if (!o->n && o->released) free((uint8_t *)(uintptr_t)h - 8);
+}
+// The event ops' offsets, as nvn_api_cmd.c lists them; T_NO_EVENTS: no list, the ops are walked
+const uint32_t *nvn_handle_events(uint64_t h, uint32_t *n) {
+    const uint8_t *p = (const uint8_t *)(uintptr_t)h;
+    uint32_t *v = calloc(4096, sizeof *v);
+    assert(v);
+    *n = 0;
+    if (getenv("T_NO_EVENTS")) return free(v), NULL;
+    for (const uint8_t *q = p; op_at(q)->op != OP_END; q += op_at(q)->size)
+        if (op_at(q)->op == OP_SIGNAL_EVENT || op_at(q)->op == OP_WAIT_EVENT) assert(*n < 4096), v[(*n)++] = (uint32_t)(q - p);
+    return v;
+}
 uint64_t nvn_handle_span_bytes(uint64_t h) {
     uint64_t b;
     memcpy(&b, (const uint8_t *)(uintptr_t)h - 8, 8);
@@ -168,6 +203,15 @@ static uint64_t end_rec(void) {
     return h;
 }
 
+// The game may record over a handle as soon as its submit returns: the order must hold no pointer into it (ASan).
+static void release(const uint64_t *h, int n) {
+    for (int i = 0; i < n; i++) {
+        Hold *o = hold_of(h[i]);
+        if (o) o->released = 1;
+        else free((uint8_t *)(uintptr_t)h[i] - 8);
+    }
+}
+
 static void submit(const void *q, const uint64_t *h, int n) {   // as nvn_api_core.c's nvnQueueSubmitCommands
     nvn_sub_events = nvn_sub_waits = 0;
     for (int i = 0; i < n; i++) {
@@ -183,11 +227,13 @@ static void submit(const void *q, const uint64_t *h, int n) {   // as nvn_api_co
     int pre_waits;
     if (!nvn_qorder_submit(q, h, n, &fe, &pre, &pre_waits)) {
         be_submit(h, n);
+        release(h, n);
         return;
     }
     if (pre) be_submit(&pre, 1), fold(&pre_waits, sizeof pre_waits);
     be_submit_held(&slot);
     nvn_qorder_attach(fe, slot);
+    release(h, n);
 }
 
 int main(int argc, char **argv) {
@@ -244,6 +290,7 @@ int main(int argc, char **argv) {
         }
     }
     gfx_held_force();
+    for (int i = 0; i < 256; i++) assert(!holds[i].n);   // every hold let go
     printf("hash %016llx calls %llu held %llu walked %llu fallback %llu\n", (unsigned long long)hash,
            (unsigned long long)calls, (unsigned long long)n_held, (unsigned long long)st_walked,
            (unsigned long long)st_fallback);

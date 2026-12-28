@@ -124,6 +124,7 @@ __attribute__((weak)) void nvn_event_cpu_signal(volatile uint32_t *val) { (void)
 __attribute__((weak)) void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n) {
     memcpy(out, handles, sizeof *out * (size_t)n);
 }
+__attribute__((weak)) void nvn_submit_queued(void) {}
 __attribute__((weak)) int gfx_replay_async(void) { return 0; }
 __attribute__((weak)) uint64_t gfx_replayed_submits(void) { return nvn_submit_count(); }
 
@@ -982,11 +983,14 @@ NVN_API(nvnQueueSubmitCommands) {
         uint64_t local[32], *hs = n <= 32 ? local : malloc(sizeof *hs * (size_t)n);
         if (!hs) rt_fatal("nvn: out of memory (submit of %d handles)", n);
         plat_mutex_lock(&submit_lock);
+        uint64_t t0 = (rt_trace & RT_TRACE_PERF) ? kern_now_ns() : 0, t1 = 0, t2 = 0;
         nvn_submit_prepare_async(h, hs, n);
+        if (t0) t1 = kern_now_ns();
         void *fe;
         uint64_t pre = 0, fp = 0;
         int pre_waits = 0;
         held = gfx_backend()->submit_held && nvn_qorder_submit(q, hs, n, &fe, &pre, &pre_waits);
+        if (t0) t2 = kern_now_ns();
         if (held) {   // (work that waits for another queue's: nvn_qorder.c fills it in)
             void *slot;
             if (pre) fp = gfx_backend()->submit(&pre, 1);   // (its ops before the wait, at once: MKW_QORDER_PRE)
@@ -995,7 +999,13 @@ NVN_API(nvnQueueSubmitCommands) {
         } else {
             f = gfx_backend()->submit(hs, n);
         }
+        uint64_t t3 = t0 ? kern_now_ns() : 0;
         early_watch_submit(f, fp, pre_waits);
+        nvn_submit_queued();
+        if (t0) {   // the call's parts: only what comes before the back end has the work delays the frame's replay
+            perf_ledger(PERF_LG_SUB_PREP, t1 - t0), perf_ledger(PERF_LG_SUB_ORDER, t2 - t1);
+            perf_ledger(PERF_LG_SUB_QUEUE, t3 - t2), perf_ledger(PERF_LG_SUB_AFTER, kern_now_ns() - t3);
+        }
         plat_mutex_unlock(&submit_lock);
         if (hs != local) free(hs);
     } else {

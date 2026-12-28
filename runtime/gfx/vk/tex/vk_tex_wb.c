@@ -83,11 +83,14 @@ void readback_record_locked(Tex *e, VkCommandBuffer cb) {
 }
 
 // write_back from the recorded copy: 1 done, 0 not possible (the image is read instead).
-static int write_back_rb(Tex *e) {
+static int rb_ready(const Tex *e, Region *g, NVNcopyRegion *r) {
     if (!e->rb || !e->rb_fence || e->rb_fence != e->gpu_fence || e->rb_other == e->rb_fence) return 0;
+    return rb_region(e, g, r) && g->wb * g->hb <= e->rb_size;
+}
+static int write_back_rb(Tex *e) {
     Region g;
     NVNcopyRegion r;
-    if (!rb_region(e, &g, &r) || g.wb * g.hb > e->rb_size) return 0;
+    if (!rb_ready(e, &g, &r)) return 0;
     vmaInvalidateAllocation(vk_ctx()->vma, e->rba, 0, VK_WHOLE_SIZE);
     uint8_t *buf = e->rbp;
     if (g.row != g.wb) {   // storage_texels takes rows g.row apart
@@ -244,7 +247,7 @@ void vk_texture_write_back(uint64_t addr, uint64_t size) {
 // wrong, then 0).
 int vk_texture_small_dirty(void) { return __atomic_load_n(&small_pending, __ATOMIC_ACQUIRE); }
 
-void vk_texture_write_back_small(uint64_t fence) {
+int vk_texture_write_back_small(uint64_t fence, int read_images) {
     lock();
     __atomic_store_n(&small_pending, 0, __ATOMIC_RELAXED);
     plat_mutex_lock_shared(&owned_lock);
@@ -266,6 +269,15 @@ void vk_texture_write_back_small(uint64_t fence) {
         if (rewritten_since_gpu(hit[i])) hit[i]->gpu_dirty = 0;
         else hit[k++] = hit[i];
     }
+    for (int i = 0; i < k && !read_images; i++) {
+        Region g;
+        NVNcopyRegion r;
+        if (rb_ready(hit[i], &g, &r)) continue;
+        __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);   // (still dirty)
+        free(hit);
+        unlock();
+        return 0;
+    }
     for (int i = 1; i < k; i++)
         for (int j = i; j > 0 && hit[j - 1]->gpu_seq > hit[j]->gpu_seq; j--) {
             Tex *x = hit[j];
@@ -282,4 +294,5 @@ void vk_texture_write_back_small(uint64_t fence) {
                         (unsigned long long)hit[i]->t.L.size, (unsigned long long)fence);
     free(hit);
     unlock();
+    return 1;
 }

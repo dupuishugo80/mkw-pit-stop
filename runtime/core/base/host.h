@@ -64,7 +64,11 @@ enum { PERF_LG_SYNC_REPLAY, PERF_LG_SYNC_SUBQ, PERF_LG_SYNC_GPU, PERF_LG_TEXLOCK
        // the copy-mark sweep and the pin sweep's hold of copy_lock; the C heap calls of recording buffers and copies;
        // recordings ended and KiB copied (counts). The 150-frame burst (T-013, decomp trial 10) is named by these.
        PERF_LG_NVN_END, PERF_LG_NVN_MEM, PERF_LG_NVN_FIN, PERF_LG_NVN_FLUSH, PERF_LG_NVN_LOCKW, PERF_LG_NVN_POOLW,
-       PERF_LG_NVN_MSWEEP, PERF_LG_NVN_PINHOLD, PERF_LG_NVN_ALLOC, PERF_LG_NVN_RECS, PERF_LG_NVN_KIB, PERF_LG_N };
+       PERF_LG_NVN_MSWEEP, PERF_LG_NVN_PINHOLD, PERF_LG_NVN_ALLOC, PERF_LG_NVN_RECS, PERF_LG_NVN_KIB,
+       // QueueSubmitCommands (nvn_api_core.c): preparing the recordings, the queue order, the back end's part, and what
+       // follows it; after a fence wait (vk_be_cpu_synced): waiting for the present thread, small targets written back
+       PERF_LG_SUB_PREP, PERF_LG_SUB_ORDER, PERF_LG_SUB_QUEUE, PERF_LG_SUB_AFTER, PERF_LG_SYNC_DRAIN, PERF_LG_SYNC_BACK,
+       PERF_LG_N };
 void perf_ledger(int kind, uint64_t ns);
 void perf_present(uint64_t frame);
 void perf_summary_flush(void);                  // prints the frame-time summary of the running period (exit); the 60 s lines come from perf_present
