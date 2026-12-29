@@ -29,6 +29,7 @@
 #include "vk_draw_internal.h"
 #include "vk_exec.h"
 #include "vk_passhz.h"
+#include "../device/vk_lean.h"
 #include "vk_reuse.h"
 #include "platform/platform.h"
 
@@ -56,6 +57,7 @@ void warn_once(int key, const char *fmt, ...) {
 void vk_exec_draw_new_cb(void) {
     vk_exec_draw_thread();
     ph_new_cb();
+    vk_lean_reset(&vk_lean);
     memset(&B, 0, sizeof B);
 }
 

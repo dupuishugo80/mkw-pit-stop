@@ -12,6 +12,7 @@ submits and fences, present.
 | `vk_defaults.h`, `vk_defaults.c` | Memory caps with nothing set, from the player's GPU and RAM (`MKW_SPARSE_MIB`, `MKW_GPU_MEM_LIMIT` on an integrated GPU, `MKW_VK_TEX_POOL_MIN`); pure, checked by `tests/runtime/test_defaults.py` |
 | `vk_destroy_count.h` | Routes every buffer, view or sampler destruction through `vk_destroy_note`: the draw cache is flushed when a stored set named that handle |
 | `vk_rec.h`, `vk_rec.c`, `vk_rec_cmds.c`, `vk_rec_int.h` | Recorder thread: the replay's `vkCmd*` calls are made by another thread in the same order; `vk_rec.c` holds the ring, the thread and the fixed-size commands, `vk_rec_cmds.c` the ones with arrays and the extension ones, and the descriptor set writes by update template the replay hands over (`MKW_REC_SET_WRITE`), and the internal header what they share |
+| `vk_lean.h` | `MKW_BARRIER_LEAN` (default 0; `1`, `ab`; RADV only): which of the replay's full barriers may leave the GPU's L2 cache alone, and why; the recorder's wrappers note every copy, clear and fill for it |
 | `vk_rec_reuse.h`, `vk_rec_reuse.c` | `MKW_REUSE`: the command buffer's bound state by slots, capture of a draw's packets and their re-emission to the ring |
 | `vk_rec_diff.h`, `vk_rec_diff.c` | `MKW_REC_DIFF=1` (measurement): how much of each submit's resolved commands repeats an earlier one, per packet and per draw span |
 | `vk_sync.c` | Submits, fences, timeline semaphore and completion thread |

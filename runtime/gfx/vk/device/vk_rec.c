@@ -12,10 +12,13 @@
 
 #include "host.h"
 #include "vk.h"
+#include "vk_lean.h"
 #include "vk_rec_diff.h"
 #include "vk_rec_int.h"
 #include "vk_rec_reuse.h"
 #include "platform/platform.h"
+
+_Thread_local VkLean vk_lean;   // MKW_BARRIER_LEAN (vk_lean.h)
 
 #define RING_WORDS (1u << 21)   // 16 MiB: a part of a submission is ~1-2 MiB of packets in the town
 static uint64_t ring[RING_WORDS];
@@ -167,7 +170,10 @@ int rec_suspend(void) {
     return saved;
 }
 
-void rec_resume(int saved) { rec_live = saved; }
+void rec_resume(int saved) {
+    rec_live = saved;
+    vk_lean.mem = 1;   // the libraries recorded past the wrappers that note copies (vk_lean.h)
+}
 
 void rec_begin(VkCommandBuffer cb) {
     static int mode = -1;
@@ -278,9 +284,15 @@ FIXED(DrawIndirectCount, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkBuff
 FIXED(EndQuery, (VkCommandBuffer cb, VkQueryPool p, uint32_t q), (cb, p, q), VkQueryPool p; uint32_t q)
 #define PACK_EndRendering (void)a
 FIXED(EndRendering, (VkCommandBuffer cb), (cb), int unused)
-#define PACK_FillBuffer *a = (A_FillBuffer){b, o, n, v}
-FIXED(FillBuffer, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v), (cb, b, o, n, v),
-      VkBuffer b; VkDeviceSize o, n; uint32_t v)
+// Not FIXED: it is noted for the barrier after it (vk_lean.h).
+typedef struct { VkBuffer b; VkDeviceSize o, n; uint32_t v; } A_FillBuffer;
+void rc_vkCmdFillBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v) {
+    vk_lean_mark(&vk_lean, cb);
+    if (!OWNED(cb)) { vkCmdFillBuffer(cb, b, o, n, v); return; }
+    A_FillBuffer *a = put(R_FillBuffer, sizeof *a);
+    *a = (A_FillBuffer){b, o, n, v};
+    pub();
+}
 #define PACK_ResetQueryPool *a = (A_ResetQueryPool){p, f, n}
 FIXED(ResetQueryPool, (VkCommandBuffer cb, VkQueryPool p, uint32_t f, uint32_t n), (cb, p, f, n), VkQueryPool p;
       uint32_t f, n)

@@ -290,6 +290,7 @@ static const CfgRow rows[] = {
     K("AUDIO_SKEW"),
     K("BACKGROUND_WINDOW"),
     K("BACK_HOLD_ORDER"),
+    K("BARRIER_LEAN"),
     K("BIND_STATS"),
     K("BIND_XF"),
     K("BLACK_CHECK"),
