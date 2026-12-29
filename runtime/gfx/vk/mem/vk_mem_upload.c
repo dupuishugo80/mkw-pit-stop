@@ -175,9 +175,7 @@ VkCommandBuffer vk_upload_begin(void) {
             vkCreateFence(c->device, &fi, NULL, &open_b.fence) != VK_SUCCESS)
             rt_fatal("vk: upload command buffer");
     }
-    VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-                                   .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    vkBeginCommandBuffer(open_b.cb, &bi);
+    vk_cb_begin(open_b.cb, "an upload batch", 0);   // cmd_lock held
     open_b.seq = ++next_seq;
     open_b.crumb = vk_crumb_begin(open_b.cb, VK_CRUMB_UPLOAD, (uint32_t)open_b.seq, 0, 0, 0, NULL, 0);
     open_b.calls = 1;

@@ -295,6 +295,7 @@ static const CfgRow rows[] = {
     K("BIND_XF"),
     K("BLACK_CHECK"),
     K("CAP_FROM_INIT"),
+    K("CB_FAIL"),
     K("COLD_CENSUS"),
     K("COMMIT_RUN"),
     K("COMMIT_SPLIT"),

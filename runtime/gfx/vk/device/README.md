@@ -15,7 +15,7 @@ submits and fences, present.
 | `vk_lean.h` | `MKW_BARRIER_LEAN` (default 0; `1`, `ab`; RADV only): which of the replay's full barriers may leave the GPU's L2 cache alone, and why; the recorder's wrappers note every copy, clear and fill for it |
 | `vk_rec_reuse.h`, `vk_rec_reuse.c` | `MKW_REUSE`: the command buffer's bound state by slots, capture of a draw's packets and their re-emission to the ring |
 | `vk_rec_diff.h`, `vk_rec_diff.c` | `MKW_REC_DIFF=1` (measurement): how much of each submit's resolved commands repeats an earlier one, per packet and per draw span |
-| `vk_sync.c` | Submits, fences, timeline semaphore and completion thread |
+| `vk_sync.c` | Submits, fences, timeline semaphore and completion thread; `vk_cb_begin` begins a command buffer and, out of memory, frees some and begins again (`MKW_CB_FAIL=<n>` makes every nth fail, a test) |
 | `vk_sync_ts.c`, `vk_sync_ts.h` | GPU time of each part of a submit (`MKW_TRACE=perf`), for `vk_sync.c` |
 | `vk_fsr.c` | AMD FSR 1 at present time when the window is larger than the game's output |
 | `vk_hdr_ui.c` | The F1 menu on an HDR10 swapchain: drawn into an RGBA8 image and blended onto the game's PQ picture at the system's paper white (`runtime/shaders/hdr/hdr_ui.frag`; from totk-pc-recomp, MIT) |
