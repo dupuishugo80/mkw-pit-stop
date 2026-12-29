@@ -1441,8 +1441,19 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
 static void vk_be_cpu_synced(uint64_t fence) {
     if (!vk_texture_small_dirty()) return;
     vk_sync_start();
-    vk_present_drain();
-    vk_texture_write_back_small(fence);
+    uint64_t t0 = (rt_trace & RT_TRACE_PERF) ? plat_now_ns() : 0, t1 = 0, t2 = 0;
+    // The present thread is waited for only when an image has to be read: copies recorded with their dispatch
+    // (MKW_TEX_READBACK) are bytes in host memory already. The game's main thread waits here, right after the fence.
+    // MKW_SYNC_NODRAIN (default 1; 0: always waited for, as before; "ab").
+    static int nodrain = -1;
+    if (nodrain < 0) nodrain = rt_knob("SYNC_NODRAIN", "1");
+    if (!RT_KNOB_ON(nodrain) || !vk_texture_write_back_small(fence, 0)) {
+        if (t0) t1 = plat_now_ns();
+        vk_present_drain();
+        if (t0) t2 = plat_now_ns();
+        vk_texture_write_back_small(fence, 1);
+    }
+    if (t0) perf_ledger(PERF_LG_SYNC_DRAIN, t2 - t1), perf_ledger(PERF_LG_SYNC_BACK, plat_now_ns() - t0 - (t2 - t1));
 }
 
 const GfxBackend gfx_vulkan_backend = {

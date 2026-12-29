@@ -44,11 +44,16 @@
 // (qw2j); the black cacti it seemed to add were a translator atomic, fixed in 9129803.
 // MKW_QORDER_FAST (default 0, on in the PS5 profile; "ab": in the B blocks): the same stream, made with less work on
 // the submitting thread. A recording's ops end where its copy's prefix says (nvn_handle_span_bytes, checked against its
-// OP_END) instead of a walk to OP_END at every handle_ops, which ran up to three times per handle; a part after the
-// first is made from its mark and the stream slice directly instead of through a buffer copied again
-// (nvn_stream_handle2). Why: T-060 (10/12/2026, 1.9.0, 2P): the render thread's one submit a frame spent 1.11 of its
-// 2.23 ms in nvn_qorder_submit, on the frame's critical path (780 MiB of ops ordered per 1,500 submits).
+// OP_END) instead of a walk to OP_END at every handle_ops, which ran up to three times per handle; its event waits and
+// signals come from its list (nvn_handle_events) instead of a walk of every op. Why: T-060 (10/12/2026, 1.9.0, 2P): the
+// render thread's one submit a frame spent 1.11 of its 2.23 ms in nvn_qorder_submit, on the frame's critical path
+// (780 MiB of ops ordered per 1,500 submits).
 // tests/runtime/test_qorder_fast.py checks that both ways make byte-identical streams, parts and held fills.
+//
+// The stream is a list of spans of the recordings, which are held until the episode closes: their ops are copied once,
+// into the part that gets them. They were copied into a held piece, into a stream buffer and into the part
+// (27/12/2026, 1.9.0, 3-4 players: 0.46-0.55 ms a submit with MKW_QORDER_FAST, 4 submits and ~5 MiB a frame, before
+// the frame's replay can start).
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,12 +68,13 @@
 #define RUNS_MAX 4
 #define SLOTS_MAX 64
 
-// a held submission's ops; ops aligned as an op's payload needs (after an int it sat 4 bytes off: UBSan, T-061)
-typedef struct Piece { struct Piece *next; size_t n; int slot; _Alignas(8) uint8_t ops[]; } Piece;
-// pos: head's wait not met, or (ready) the op to go on from: the queue gave the turn at a signal
-typedef struct { const void *queue; Piece *head, *tail; size_t pos; int ready; } Run;
+// ev: the offsets from base of the event ops, up from the start; NULL: not known, the ops are walked
+typedef struct { const uint8_t *p, *end, *base; const uint32_t *ev; uint32_t nev; } Span;
+// One recording's ops a held submission still has to run; last: the submission's last one.
+typedef struct Piece { struct Piece *next; Span s; int slot, last; } Piece;
+// at: head's wait not met, or (ready) the op to go on from: the queue gave the turn at a signal
+typedef struct { const void *queue; Piece *head, *tail; const uint8_t *at; int ready; } Run;
 typedef struct { void *slot; int attached, decided; uint64_t h; } FeSlot;       // h 0: empty
-typedef struct { const uint8_t *p, *end; } Span;
 
 static PlatMutex qo = PLAT_MUTEX_INIT;
 static struct { volatile uint32_t *val; uint32_t v; } ev[EV_MAX];
@@ -82,7 +88,17 @@ static size_t cut;             // the stream up to here is in the parts given
 static int ep_parts;           // the open episode hands out parts (MKW_QORDER_PARTS when it opened)
 static int ep_pre;             // and its first submission's ops before its wait went ahead (MKW_QORDER_PRE)
 static const void *cut_queue;  // the queue whose ops are at cut
-static struct { uint8_t *b; size_t n, cap; const void *queue; } out;   // the episode's stream
+// The episode's stream: n bytes in segments, each at its offset, all of them in the recordings (p NULL: an OP_QUEUE
+// mark). waits: event waits among the ops.
+typedef struct { const uint8_t *p; const void *queue; size_t at, n; } Seg;
+typedef struct { op_hdr h; p_queue q; } Mark;
+static struct { Seg *s; int ns, cs; size_t n; const void *queue; int waits; } out;
+static int cut_seg;            // the first segment past cut
+// The recordings of the episode's held submissions: held (nvn_handle_hold) until it closes, since the segments and
+// pieces point into them and the game may release them, or submit them again with new handles, as soon as its call returns.
+static uint64_t *kept;
+static int nkept, ckept;
+static int followed_waits;     // the event waits follow passed in its last call
 static uint64_t st_waits, st_unmet, st_episodes, st_held, st_forced, st_cpu, st_bytes;
 // ops walked to find a recording's end; MKW_QORDER_FAST prefixes that did not match
 static uint64_t st_walked, st_fallback;
@@ -165,7 +181,7 @@ static const op_hdr *op_at(const uint8_t *p) { return (const op_hdr *)(const voi
 
 static int run_unblocked(const void *self) {   // a queue other than self waits and its wait is met now
     for (int i = 0; i < nruns; i++)
-        if (runs[i].queue != self && !runs[i].ready && wait_met(nvn_op_payload(op_at(runs[i].head->ops + runs[i].pos))))
+        if (runs[i].queue != self && !runs[i].ready && wait_met(nvn_op_payload(op_at(runs[i].at))))
             return 1;
     return 0;
 }
@@ -173,8 +189,14 @@ static int run_unblocked(const void *self) {   // a queue other than self waits 
 // Follows the ops of [p, end) (no BEGIN or END among them): their signals reach the events; returns the first wait not
 // met (stop), or end. stop 0: past every wait (the census), counting those not met. paused (stop 1): set, with the
 // position after it returned, at a signal that meets the wait of a queue other than self (the turn goes there).
-static const uint8_t *follow(const uint8_t *p, const uint8_t *end, int stop, const void *self, int *paused) {
-    for (; p < end; p += op_at(p)->size) {
+static const uint8_t *follow(Span s, int stop, const void *self, int *paused) {
+    const uint8_t *p = s.p;
+    uint32_t i = 0;
+    followed_waits = 0;
+    while (s.ev && i < s.nev && s.base + s.ev[i] < p) i++;
+    for (;; p += op_at(p)->size) {
+        if (s.ev) p = i < s.nev ? s.base + s.ev[i++] : s.end;   // straight to the next event op
+        if (p >= s.end) return s.end;
         const op_hdr *h = op_at(p);
         if (h->op == OP_SIGNAL_EVENT) {
             signal(nvn_op_payload(h));
@@ -184,10 +206,9 @@ static const uint8_t *follow(const uint8_t *p, const uint8_t *end, int stop, con
                 if (stop) return p;
                 st_unmet++;
             }
-            st_waits++;
+            st_waits++, followed_waits++;
         }
     }
-    return end;
 }
 
 static Span handle_ops(uint64_t handle) {   // a recording's ops between its OP_BEGIN and OP_END
@@ -195,49 +216,67 @@ static Span handle_ops(uint64_t handle) {   // a recording's ops between its OP_
     if (q_fast) {   // (MKW_QORDER_FAST: where its copy's prefix puts the OP_END, if one is there)
         uint64_t bytes = nvn_handle_span_bytes(handle);
         const uint8_t *last = (const uint8_t *)(uintptr_t)handle + bytes - 8;
-        if (bytes >= 16 && last >= p && op_at(last)->op == OP_END && op_at(last)->size == 8) return (Span){p, last};
+        if (bytes >= 16 && last >= p && op_at(last)->op == OP_END && op_at(last)->size == 8) {
+            Span s = {p, last, (const uint8_t *)(uintptr_t)handle, NULL, 0};
+            s.ev = nvn_handle_events(handle, &s.nev);
+            return s;
+        }
         st_fallback++;
     }
     while (op_at(e)->op != OP_END) e += op_at(e)->size, st_walked++;
-    return (Span){p, e};
+    return (Span){p, e, p, NULL, 0};
 }
 
-static void out_put(const void *src, size_t n) {
-    if (out.n + n > out.cap) {
-        out.cap = (out.n + n) * 2 > 65536 ? (out.n + n) * 2 : 65536;
-        if (!(out.b = realloc(out.b, out.cap))) rt_fatal("nvn: out of memory (queue order stream)");
-    }
-    memcpy(out.b + out.n, src, n);
+static void seg_add(const uint8_t *p, const void *queue, size_t n) {
+    if (out.ns == out.cs && !(out.s = realloc(out.s, sizeof *out.s * (size_t)(out.cs = out.cs ? out.cs * 2 : 64))))
+        rt_fatal("nvn: out of memory (queue order stream)");
+    out.s[out.ns++] = (Seg){p, queue, out.n, n};
     out.n += n, st_bytes += n;
 }
 
-static void out_ops(const void *queue, const uint8_t *p, const uint8_t *end) {   // the queue's ops [p, end)
+static void out_reset(void) { out.ns = 0, out.n = 0, out.queue = NULL, out.waits = 0, cut_seg = 0; }
+
+// The queue's ops [p, end), which follow just passed.
+static void out_ops(const void *queue, const uint8_t *p, const uint8_t *end) {
     if (p == end) return;
-    if (queue != out.queue) {
-        struct { op_hdr h; p_queue q; } m = {{OP_QUEUE, sizeof m}, {(uintptr_t)queue, 0}};
-        out_put(&m, sizeof m);
-        out.queue = queue;
-    }
-    out_put(p, (size_t)(end - p));
+    if (queue != out.queue) seg_add(NULL, queue, sizeof(Mark)), out.queue = queue;
+    seg_add(p, queue, (size_t)(end - p));
+    out.waits += followed_waits;
 }
 
-static Piece *piece_new(size_t n, int slot) {
-    Piece *pc = malloc(sizeof *pc + n);
-    if (!pc) rt_fatal("nvn: out of memory (held submission, %zu bytes)", n);
-    pc->next = NULL, pc->n = 0, pc->slot = slot;
-    return pc;
+// The stream's bytes [cut, end) as one recording, behind first (NULL: none): the only copy of the ops made for it.
+static uint64_t stream_handle(const Mark *first, size_t end) {
+    uint8_t *w;
+    uint64_t h = nvn_stream_handle_open((first ? sizeof *first : 0) + end - cut, &w);
+    if (first) memcpy(w, first, sizeof *first), w += sizeof *first;
+    while (cut_seg < out.ns && out.s[cut_seg].at < end) {
+        const Seg *s = &out.s[cut_seg++];
+        if (s->p) memcpy(w, s->p, s->n);
+        else {
+            Mark m = {{OP_QUEUE, sizeof m}, {(uintptr_t)s->queue, 0}};
+            memcpy(w, &m, sizeof m);
+        }
+        w += s->n;
+    }
+    cut = end;
+    nvn_stream_handle_close(h);
+    return h;
+}
+
+static void keep(const uint64_t *handles, int n) {   // a held submission's recordings
+    if (nkept + n > ckept && !(kept = realloc(kept, sizeof *kept * (size_t)(ckept = 2 * (nkept + n)))))
+        rt_fatal("nvn: out of memory (held submission)");
+    for (int i = 0; i < n; i++) nvn_handle_hold(kept[nkept++] = handles[i], 1);
 }
 
 static void slot_ended(int slot) {   // the held submission's ops are all in the stream
     ends[slot].end = out.n, ends[slot].queue = out.queue, ends[slot].ended = 1;
 }
 
-static void piece_add(Piece *pc, const uint8_t *p, const uint8_t *end) {
-    memcpy(pc->ops + pc->n, p, (size_t)(end - p));
-    pc->n += (size_t)(end - p);
-}
-
-static void run_push(Run *r, Piece *pc) {
+static void run_push(Run *r, Span s, int slot, int last) {
+    Piece *pc = malloc(sizeof *pc);
+    if (!pc) rt_fatal("nvn: out of memory (held submission)");
+    *pc = (Piece){NULL, s, slot, last};
     if (r->tail) r->tail->next = pc;
     else r->head = pc;
     r->tail = pc;
@@ -256,21 +295,14 @@ static void run_new_submission(const void *queue, const uint64_t *handles, int n
     for (int i = 0; i < n; i++) {
         Span s = handle_ops(handles[i]);
         int paused = 0;
-        const uint8_t *stop = follow(s.p, s.end, 1, queue, &paused);
+        const uint8_t *stop = follow(s, 1, queue, &paused);
         out_ops(queue, s.p, stop);
         if (stop == s.end && (!paused || i + 1 == n)) continue;
-        size_t bytes = (size_t)(s.end - stop);
-        for (int j = i + 1; j < n; j++) {
-            Span t = handle_ops(handles[j]);
-            bytes += (size_t)(t.end - t.p);
-        }
-        Piece *pc = piece_new(bytes, slot);
-        piece_add(pc, stop, s.end);
-        for (int j = i + 1; j < n; j++) {
-            Span t = handle_ops(handles[j]);
-            piece_add(pc, t.p, t.end);
-        }
-        runs[nruns++] = (Run){queue, pc, pc, 0, paused};
+        Run *r = &runs[nruns++];
+        *r = (Run){.queue = queue, .at = stop, .ready = paused};
+        s.p = stop;
+        run_push(r, s, slot, i + 1 == n);
+        for (int j = i + 1; j < n; j++) run_push(r, handle_ops(handles[j]), slot, j + 1 == n);
         return;
     }
     slot_ended(slot);
@@ -280,20 +312,22 @@ static void run_new_submission(const void *queue, const uint64_t *handles, int n
 // or until it gives the turn again; 0 when it has no work left.
 static int run_resume(Run *r) {
     Piece *pc = r->head;
-    const uint8_t *p = pc->ops + r->pos;
+    const uint8_t *p = r->at;
     if (!r->ready) p += op_at(p)->size, st_waits++;
     r->ready = 0;
     for (;;) {
         int paused = 0;
-        const uint8_t *end = pc->ops + pc->n, *stop = follow(p, end, 1, r->queue, &paused);
+        Span s = pc->s;
+        s.p = p;
+        const uint8_t *stop = follow(s, 1, r->queue, &paused);
         out_ops(r->queue, p, stop);
-        if (stop != end) return r->pos = (size_t)(stop - pc->ops), r->ready = paused, 1;
-        slot_ended(pc->slot);
+        if (stop != s.end) return r->at = stop, r->ready = paused, 1;
+        if (pc->last) slot_ended(pc->slot);
         r->head = pc->next;
         free(pc);
         if (!(pc = r->head)) return r->tail = NULL, 0;
-        p = pc->ops;
-        if (paused) return r->pos = 0, r->ready = 1, 1;   // (the turn given at its last op)
+        p = pc->s.p;
+        if (paused) return r->at = p, r->ready = 1, 1;   // (the turn given at its last op)
     }
 }
 
@@ -310,22 +344,8 @@ static void fill(FeSlot *s) {   // its content decided and its back-end slot kno
 // The stream [cut, end) as one recording: after the first part, behind a mark that keeps the queues' replay states
 // (cont) and names the queue whose ops are at cut.
 static uint64_t part_handle(size_t end) {
-    if (!cut) return nvn_stream_handle(out.b, end);
-    if (q_fast) {   // (MKW_QORDER_FAST: the mark and the slice straight into the part, the same bytes)
-        struct { op_hdr h; p_queue q; } m = {{OP_QUEUE, sizeof m}, {(uintptr_t)cut_queue, 1}};
-        return nvn_stream_handle2((const uint8_t *)&m, sizeof m, out.b + cut, end - cut);
-    }
-    static uint8_t *tmp;
-    static size_t cap;
-    struct { op_hdr h; p_queue q; } m = {{OP_QUEUE, sizeof m}, {(uintptr_t)cut_queue, 1}};
-    size_t n = sizeof m + (end - cut);
-    if (n > cap) {
-        cap = n * 2 > 65536 ? n * 2 : 65536;
-        if (!(tmp = realloc(tmp, cap))) rt_fatal("nvn: out of memory (queue order part)");
-    }
-    memcpy(tmp, &m, sizeof m);
-    memcpy(tmp + sizeof m, out.b + cut, end - cut);
-    return nvn_stream_handle(tmp, n);
+    Mark m = {{OP_QUEUE, sizeof m}, {(uintptr_t)cut_queue, 1}};
+    return stream_handle(cut ? &m : NULL, end);
 }
 
 // The held submissions whose ops are all in the stream, in their order: each gets the stream from cut to its last op
@@ -337,7 +357,7 @@ static void give_parts(void) {
         const void *q = ends[ngiven].queue;
         ngiven++;
         s->decided = 1, s->h = 0;
-        if (e > cut) s->h = part_handle(e), cut = e, cut_queue = q;
+        if (e > cut) s->h = part_handle(e), cut_queue = q;
         if (s->attached) fill(s);
     }
 }
@@ -348,7 +368,7 @@ static void schedule(void) {
     for (;;) {
         int k = -1;
         for (int i = 0; i < nruns && k < 0; i++)
-            if (!runs[i].ready && wait_met(nvn_op_payload(op_at(runs[i].head->ops + runs[i].pos)))) k = i;
+            if (!runs[i].ready && wait_met(nvn_op_payload(op_at(runs[i].at)))) k = i;
         for (int i = 0; i < nruns && k < 0; i++)
             if (runs[i].ready) k = i;
         if (k < 0) break;
@@ -360,7 +380,7 @@ static void schedule(void) {
 // No queue waits: every held submission's ops are in the stream; those left get their parts.
 static void close_episode(void) {
     if (!ep_parts) {   // (MKW_QORDER_PARTS=0: the first gets the stream, the others nothing)
-        uint64_t h = out.n ? nvn_stream_handle(out.b, out.n) : 0;
+        uint64_t h = out.n ? stream_handle(NULL, out.n) : 0;
         for (int i = 0; i < nslots; i++) {
             FeSlot *s = slots[i];
             s->decided = 1, s->h = i ? 0 : h;
@@ -370,7 +390,9 @@ static void close_episode(void) {
     }
     give_parts();
     if (ngiven != nslots) rt_fatal("nvn: queue order episode closed with %d of %d submissions unplaced", nslots - ngiven, nslots);
-    nslots = ngiven = 0, out.n = cut = 0, out.queue = cut_queue = NULL;
+    nslots = ngiven = 0, cut = 0, cut_queue = NULL;
+    out_reset();
+    while (nkept) nvn_handle_hold(kept[--nkept], 0);
 }
 
 static int force(void) {   // qo held: every queue on, the oldest waiting one past its wait whenever all of them wait
@@ -451,7 +473,7 @@ int nvn_qorder_submit(const void *queue, const uint64_t *handles, int n, void **
             uint64_t unmet0 = st_unmet;
             for (int i = 0; i < n; i++) {
                 Span s = handle_ops(handles[i]);
-                follow(s.p, s.end, 0, queue, NULL);
+                follow(s, 0, queue, NULL);
             }
             if (st_unmet != unmet0) unmet_note();
         }
@@ -459,7 +481,7 @@ int nvn_qorder_submit(const void *queue, const uint64_t *handles, int n, void **
         if (nvn_sub_events)
             for (int i = 0; i < n; i++) {
                 Span s = handle_ops(handles[i]);
-                follow(s.p, s.end, 1, queue, NULL);
+                follow(s, 1, queue, NULL);
             }
     } else {
         if (nslots == SLOTS_MAX || (!run_of(queue) && nruns == RUNS_MAX)) force();
@@ -468,22 +490,13 @@ int nvn_qorder_submit(const void *queue, const uint64_t *handles, int n, void **
         ends[slot].ended = 0;
         Run *r = run_of(queue);
         if (r) {   // (behind its queue's held work)
-            size_t bytes = 0;
-            for (int i = 0; i < n; i++) {
-                Span s = handle_ops(handles[i]);
-                bytes += (size_t)(s.end - s.p);
-            }
-            Piece *pc = piece_new(bytes, slot);
-            for (int i = 0; i < n; i++) {
-                Span s = handle_ops(handles[i]);
-                piece_add(pc, s.p, s.end);
-            }
-            run_push(r, pc);
+            for (int i = 0; i < n; i++) run_push(r, handle_ops(handles[i]), slot, i + 1 == n);
+            if (!n) run_push(r, (Span){0}, slot, 1);
         } else {
             size_t at = out.n;
             run_new_submission(queue, handles, n, slot);
             schedule();
-            if (!was_open && !nruns) st_bytes -= out.n - at, out.n = at, out.queue = NULL;   // (nothing waited: as it is)
+            if (!was_open && !nruns) st_bytes -= out.n - at, out_reset();   // (nothing waited: as it is)
         }
         held = was_open || nruns;
         if (held) {
@@ -494,11 +507,12 @@ int nvn_qorder_submit(const void *queue, const uint64_t *handles, int n, void **
             if (!s) rt_fatal("nvn: out of memory (held submission)");
             slots[nslots++] = s;
             *fe = s;
+            keep(handles, n);
             // (an episode just opened: the stream holds this submission's ops before its wait and nothing else)
             if (!was_open && ep_pre && out.n) {
-                *pre = nvn_stream_handle(out.b, out.n);
-                for (size_t at = 0; at < out.n; at += op_at(out.b + at)->size) *pre_waits += op_at(out.b + at)->op == OP_WAIT_EVENT;
-                cut = out.n, cut_queue = out.queue;   // (the parts go on from it, the queues' states too: cont)
+                *pre_waits = out.waits;
+                *pre = stream_handle(NULL, out.n);
+                cut_queue = out.queue;   // (the parts go on from it, the queues' states too: cont)
             }
             give_parts();
             if (!nruns) close_episode();

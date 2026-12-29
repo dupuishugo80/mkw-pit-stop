@@ -180,6 +180,10 @@ Until 20/11/2026 the PS5 ran races at 30 fps by default (its device profile; doc
   write faults 13-14 -> 2.7-4.2, uploads unchanged, precheck spikes 11.0 -> 4.8 % and 6.9 -> 2.9 % of frames, the
   frame -0.28 / -0.14 ms, busy -0.55 / -0.84. A 1.8.0 race watched on screen with it on showed no stale textures
   (59.0 fps, worst frame 54 ms), so the PS5 profile turns it on; Linux and Windows keep the snapshot (no peek there).
+- **Done: barriers that keep the GPU's L2 cache** (29/12/2026, PS5 1.9.0). RADV writes back and drops the whole L2 for
+  every full memory barrier with a write in its source, and the replay records one before each pass and dispatch.
+  `MKW_BARRIER_LEAN` (1 in the PS5 profile) keeps L2 between draws and dispatches. Four 4-player races switching every
+  10 s: GPU 21.3 -> 17.3 ms, the frame -2.45 ms (median -1.88), about 27 fps. One and two players were not measured.
 - **Done, no frame gain: the zero scan skips what it already read.** Each hard pass read every frozen unit for zero
   pages (~1.5 GB, 9.3 ms a pass on the governor's thread, freeing almost nothing). `MKW_ZERO_SCAN_CACHE` (default 1)
   skips a unit found not all zero earlier in the same freeze (`mem_frozen` now returns the freeze's number). A/B on

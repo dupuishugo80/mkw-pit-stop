@@ -911,8 +911,9 @@ static void probe_queue_order(void) {
           "A ran at B's signal (%#x %#x; B whole first gives 0xcc 0xcc)", pmem[OFF_R1], pmem[OFF_Z]);
     // that submit gave both held submissions their parts: the second part must outlive the replay of the first held
     // submission, which counts as this submit (PS5 qp-ab-20261117-135512: freed early, a corrupt record)
-    static const uint8_t nop[1];
-    uint64_t hs = nvn_stream_handle(nop, 0);
+    uint8_t *hs_ops;
+    uint64_t hs = nvn_stream_handle_open(0, &hs_ops);
+    nvn_stream_handle_close(hs);
     CHECK(nvn_stream_kept_until(hs) > nvn_submit_count(), "a stream part is kept past the submit that made it (%llu at %llu)",
           (unsigned long long)nvn_stream_kept_until(hs), (unsigned long long)nvn_submit_count());
 

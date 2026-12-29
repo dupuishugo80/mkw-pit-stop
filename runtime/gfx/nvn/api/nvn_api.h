@@ -57,6 +57,7 @@ void nvn_submit_prepare(const uint64_t *handles, int n);   // weak no-op; the co
 // Asynchronous replay: as nvn_submit_prepare, writing the handles to replay to out (a clone where a still queued
 // submission uses the same recording with other deferred binds)
 void nvn_submit_prepare_async(const uint64_t *handles, uint64_t *out, int n);
+void nvn_submit_queued(void);   // the submit prepared last is with the back end: what it left to free is freed
 int gfx_replay_async(void);                                // 1: the back end replays submissions on its own thread
 uint64_t gfx_replayed_submits(void);                       // newest submit number (nvn_submit_count) replayed
 #define NVN_HANDLE_TEX(h) ((int)((h) & 0xfffff))           // combined texture handle = texture id | sampler id << 20
@@ -100,9 +101,15 @@ void nvn_event_cpu_signal(volatile uint32_t *val);   // nvnEventSignal: nvn_qord
 int nvn_qorder_submit(const void *queue, const uint64_t *handles, int n, void **fe, uint64_t *pre, int *pre_waits);
 void nvn_qorder_attach(void *fe, void *slot);
 void nvn_qorder_views(int views);   // replay: shadow-map runs, MKW_QUEUE_WAITS=auto
-uint64_t nvn_stream_handle(const uint8_t *ops, size_t n);   // nvn_api_cmd.c: a replay-only recording of these ops
-uint64_t nvn_stream_handle2(const uint8_t *a, size_t na, const uint8_t *b, size_t nb);   // of [a, a+na) then [b, b+nb)
+// nvn_api_cmd.c: a replay-only recording of n bytes of ops, which the caller writes at *ops (OP_BEGIN and OP_END are in
+// place) before it hands it over with _close
+uint64_t nvn_stream_handle_open(size_t n, uint8_t **ops);
+void nvn_stream_handle_close(uint64_t handle);
 uint64_t nvn_handle_span_bytes(uint64_t handle);   // nvn_api_cmd.c: a handle's bytes, OP_BEGIN to OP_END, no lock
+// The offsets from the handle of its event waits and signals, in order (no lock); NULL when it has no list
+const uint32_t *nvn_handle_events(uint64_t handle, uint32_t *n);
+// nvn_api_cmd.c: on 1, the recording (as the back end gets it) stays readable and unchanged until as many calls with 0
+void nvn_handle_hold(uint64_t handle, int on);
 // The submit number whose replay frees a stream handle: past every submission made so far (nvn_api_cmd.c).
 uint64_t nvn_stream_kept_until(uint64_t handle);
 typedef struct { uint64_t type, addr; } p_report_counter;  // OP_REPORT_COUNTER: NVNcounterType, NVNcounterData address

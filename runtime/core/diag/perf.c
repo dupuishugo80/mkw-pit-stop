@@ -121,7 +121,8 @@ static const char *const ledger_name[PERF_LG_N] = {"sync_replay", "sync_subq",  
                                                    "replay_walk", "replay_chunks", "draws_n",    "nvn_end",
                                                    "nvn_mem",     "nvn_fin",    "nvn_flush",     "nvn_lockw",
                                                    "nvn_poolw",   "nvn_msweep", "nvn_pinhold",   "nvn_alloc",
-                                                   "nvn_recs_n",  "nvn_kib_n"};
+                                                   "nvn_recs_n",  "nvn_kib_n", "sub_prep",      "sub_order",
+                                                   "sub_queue",   "sub_after", "sync_drain",    "sync_back"};
 _Static_assert(sizeof ledger_name / sizeof *ledger_name == PERF_LG_N, "a name for each ledger kind");
 
 __attribute__((weak)) int vk_mem_ww_sites_take(char *out, size_t cap, uint64_t min_ns);   // vk_mem_gen.c
