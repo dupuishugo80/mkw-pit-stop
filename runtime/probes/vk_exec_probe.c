@@ -562,6 +562,165 @@ static int test_pitch_page(const GfxBackend *b, uint8_t *guest, int *bytes) {
     return 0;
 }
 
+// ---- dispatch part: compute-written pitch textures the CPU reads in place, as MKW's water height maps (two 256x256
+// maps of 512 KiB written in turns, #410). A real dispatch adds (1, 2, 3, 4) to every texel of one map, the game's
+// bigger submission; the wait is for a second, small one. After it the map's storage holds the sums, also with two
+// dispatches in the submission, with a fill of the bytes behind the map on its last page in the same submission, and
+// with the CPU having rewritten the map before. With MKW_TEX_WB_ASYNC=1 the bytes also come without the fence wait's
+// own write-back (cpu_synced): in half of the frames it is only called after they were there, in the others at once.
+#define DP_W 256
+#define DP_FRAMES 48
+#define DP_BYTES (DP_W * DP_W * 8)
+/* layout(local_size_x = 8, local_size_y = 8) in;
+   layout(set = 0, binding = 1, rgba16f) uniform image2D t;
+   void main() {
+       ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+       imageStore(t, p, imageLoad(t, p) + vec4(1, 2, 3, 4));
+   } */
+static const uint32_t dp_spv[] = {
+    0x07230203, 0x00010600, 0x000d000b, 0x00000022, 0x00000000, 0x00020011, 0x00000001, 0x0006000b, 0x00000001,
+    0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0007000f, 0x00000005,
+    0x00000004, 0x6e69616d, 0x00000000, 0x0000000d, 0x00000015, 0x00060010, 0x00000004, 0x00000011, 0x00000008,
+    0x00000008, 0x00000001, 0x00040047, 0x0000000d, 0x0000000b, 0x0000001c, 0x00040047, 0x00000015, 0x00000021,
+    0x00000001, 0x00040047, 0x00000015, 0x00000022, 0x00000000, 0x00020013, 0x00000002, 0x00030021, 0x00000003,
+    0x00000002, 0x00040015, 0x00000006, 0x00000020, 0x00000001, 0x00040017, 0x00000007, 0x00000006, 0x00000002,
+    0x00040015, 0x0000000a, 0x00000020, 0x00000000, 0x00040017, 0x0000000b, 0x0000000a, 0x00000003, 0x00040020,
+    0x0000000c, 0x00000001, 0x0000000b, 0x0004003b, 0x0000000c, 0x0000000d, 0x00000001, 0x00040017, 0x0000000e,
+    0x0000000a, 0x00000002, 0x00030016, 0x00000012, 0x00000020, 0x00090019, 0x00000013, 0x00000012, 0x00000001,
+    0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000002, 0x00040020, 0x00000014, 0x00000000, 0x00000013,
+    0x0004003b, 0x00000014, 0x00000015, 0x00000000, 0x00040017, 0x0000001a, 0x00000012, 0x00000004, 0x0004002b,
+    0x00000012, 0x0000001c, 0x3f800000, 0x0004002b, 0x00000012, 0x0000001d, 0x40000000, 0x0004002b, 0x00000012,
+    0x0000001e, 0x40400000, 0x0004002b, 0x00000012, 0x0000001f, 0x40800000, 0x0007002c, 0x0000001a, 0x00000020,
+    0x0000001c, 0x0000001d, 0x0000001e, 0x0000001f, 0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003,
+    0x000200f8, 0x00000005, 0x0004003d, 0x0000000b, 0x0000000f, 0x0000000d, 0x0007004f, 0x0000000e, 0x00000010,
+    0x0000000f, 0x0000000f, 0x00000000, 0x00000001, 0x0004007c, 0x00000007, 0x00000011, 0x00000010, 0x0004003d,
+    0x00000013, 0x00000016, 0x00000015, 0x0004003d, 0x00000013, 0x00000018, 0x00000015, 0x00050062, 0x0000001a,
+    0x0000001b, 0x00000018, 0x00000011, 0x00050081, 0x0000001a, 0x00000021, 0x0000001b, 0x00000020, 0x00040063,
+    0x00000016, 0x00000011, 0x00000021, 0x000100fd, 0x00010038,
+};
+static const char dp_res[] = "{\"stage\": \"cs\", \"cbufs\": [], \"sbufs\": [], \"textures\": [], \"images\": [{\"binding\": 1, "
+                             "\"type\": 3, \"format\": \"R16G16B16A16Float\", \"flags\": 4, \"cbuf_slot\": 2, \"handle\": 72}]}";
+static _Alignas(16) uint8_t dp_control[0x100], dp_code[64];
+static char dp_dir[512];
+
+static void dp_paths(char spv[640], char res[640]) {
+    dp_control[0x56] = 5;   // compute
+    dp_control[0x44] = sizeof dp_code;
+    for (int i = 0; i < 32; i++) dp_code[i] = (uint8_t)(0xa0 + i);
+    uint8_t key[32];
+    char hex[65];
+    nvn2_program_key(dp_control, dp_code, key);
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", key[i]);
+    snprintf(spv, 640, "%s/%s.spv", dp_dir, hex);
+    snprintf(res, 640, "%s/%s.res.json", dp_dir, hex);
+}
+
+// The program where the runtime looks for prepared ones; before the first shader is asked for.
+static int dp_prepare(void) {
+    snprintf(dp_dir, sizeof dp_dir, "%s/probe-vkexec-%u", cfg_game_dir(), plat_process_id());
+    char spv[640], res[640];
+    plat_file_mkdir_p(dp_dir);
+    dp_paths(spv, res);
+    plat_setenv("MKW_SPIRV", dp_dir);
+    return plat_file_write(spv, dp_spv, sizeof dp_spv) && plat_file_write(res, dp_res, sizeof dp_res - 1);
+}
+
+static uint16_t half_of(unsigned v) {   // 1 to 2048
+    unsigned e = 31 - (unsigned)__builtin_clz(v);
+    return (uint16_t)((e + 15) << 10 | ((v << 10 >> e) & 0x3ff));
+}
+
+static int dp_first_bad(const uint8_t *mem, unsigned sum) {   // -1: every texel is base + sum * (1, 2, 3, 4)
+    const uint16_t *p = (const uint16_t *)mem;
+    uint16_t want[8][4];
+    for (unsigned k = 0; k < 8; k++)
+        for (unsigned c = 0; c < 4; c++) want[k][c] = half_of(1 + k + sum * (c + 1));
+    for (int i = 0; i < DP_W * DP_W; i++)
+        if (memcmp(p + 4 * i, want[i % 8], 8)) return i;
+    return -1;
+}
+
+static int test_dispatch(const GfxBackend *b, uint8_t *guest, int *alone, int *frames) {
+    pool_t pool = {.magic = NVN_POOL_MAGIC, .flags = 0x22, .mem = guest + 0xc00000, .size = 0x200000,
+                   .game_mem = guest + 0xc00000};
+    CHECK(b->pool_init(&pool), "pool_init of a CPU-visible pool for the dispatch part");
+    static tex_t t[2];
+    static prog_t prog;
+    prog = (prog_t){.magic = NVN_PROG_MAGIC, .nstage = 1, .serial = 9001};
+    prog.sd[0].data = (uint64_t)(uintptr_t)dp_code, prog.sd[0].control = dp_control;
+    unsigned sum[2] = {0, 0};
+    for (int k = 0; k < 2; k++) {
+        init_tex(&t[k], &pool, 0x10800 + k * 0x90000, NVN_FORMAT_RGBA16F);
+        t[k].d.width = t[k].d.height = DP_W, t[k].d.flags = NVN_TEXTURE_FLAGS_LINEAR;
+        nvn_tex_layout(&t[k].d, &t[k].L);
+        t[k].serial = 310 + (uint64_t)k;
+        CHECK(t[k].L.size == DP_BYTES && nvn_tex_linear_stride(&t[k].d) == DP_W * 8, "dispatch texture layout: %#llx bytes",
+              (unsigned long long)t[k].L.size);
+        uint16_t *p = (uint16_t *)t[k].mem;
+        for (int i = 0; i < DP_W * DP_W * 4; i++) p[i] = half_of(1 + (unsigned)(i / 4) % 8);
+        b->texture_register(40 + k, &t[k], NULL);
+    }
+    const char *v = cfg_get("MKW_TEX_WB_ASYNC");
+    int async = v && atoi(v) == 1, bad = 0;
+    static _Alignas(8) uint8_t stream[2][4096], small[256];
+    uint8_t *q = put(small, OP_BEGIN, NULL, 0);
+    q = put(q, OP_BARRIER, &(uint64_t){0}, 8);
+    put(q, OP_END, NULL, 0);
+    *alone = 0;
+    for (int f = 0; f < DP_FRAMES && !bad; f++) {
+        int k = f & 1, twice = f % 5 == 3, fill = f % 7 == 4, rewrite = f % 11 == 9;
+        uint8_t *m = t[k].mem;
+        if (rewrite) {   // the CPU's texels are the map from here on
+            for (int i = 0; i < DP_W * DP_W * 4; i++) ((uint16_t *)m)[i] = half_of(1 + (unsigned)(i / 4) % 8);
+            sum[k] = 0;
+        }
+        uint32_t *behind = (uint32_t *)(m + DP_BYTES + 0x100);
+        behind[0] = behind[4] = (uint32_t)f;
+        uint8_t *p = put(stream[k], OP_BEGIN, NULL, 0);
+        const p_bind_program bp = {&prog, 1 << NVN_SHADER_STAGE_COMPUTE};
+        p = put(p, OP_BIND_PROGRAM, &bp, sizeof bp);
+        p_bind_handles bh = {.stage = NVN_SHADER_STAGE_COMPUTE, .first = 0, .n = 1};
+        bh.h[0] = 40 + (uint64_t)k;
+        p = put(p, OP_BIND_IMG, &bh, sizeof bh);
+        const p_dispatch d = {DP_W / 8, DP_W / 8, 1, 0};
+        for (int i = 0; i <= twice; i++) p = put(p, OP_DISPATCH, &d, sizeof d);
+        const p_clear_buf cb = {(uint64_t)(uintptr_t)behind, 16, 0xc0de0000u + (uint32_t)f, 0};
+        if (fill) p = put(p, OP_CLEAR_BUF, &cb, sizeof cb);
+        p = put(p, OP_END, NULL, 0);
+        sum[k] += 1u + (unsigned)twice;
+        uint64_t h1 = (uint64_t)(uintptr_t)stream[k], h2 = (uint64_t)(uintptr_t)small;
+        b->submit(&h1, 1);
+        uint64_t fence = b->submit(&h2, 1);
+        CHECK(b->fence_wait(fence, 5000000000ull), "fence_wait of dispatch frame %d timed out", f);
+        if (async && f % 4 < 2) {   // the helper alone, given the time it needs on a busy computer
+            for (int i = 0; i < 500 && dp_first_bad(m, sum[k]) >= 0; i++) plat_sleep_ns(1000000);
+            *alone += dp_first_bad(m, sum[k]) < 0;
+        }
+        b->cpu_synced(fence);   // in the other frames at once, as nvnSyncWait: with the helper maybe half way
+        int at = dp_first_bad(m, sum[k]);
+        if (at >= 0) {
+            const uint16_t *g = (const uint16_t *)m + 4 * at;
+            printf("probe-vkexec: dispatch frame %d%s%s%s: texel %d of map %d is %04x %04x %04x %04x after %u dispatches\n", f,
+                   twice ? " (two dispatches)" : "", fill ? " (a fill behind)" : "", rewrite ? " (rewritten)" : "", at, k, g[0],
+                   g[1], g[2], g[3], sum[k]);
+            bad = 1;
+        }
+        uint32_t want = fill ? cb.value : (uint32_t)f;
+        if (!bad && (behind[0] != want || behind[4] != (uint32_t)f)) {
+            printf("probe-vkexec: dispatch frame %d: the words behind map %d are %#x %#x, expected %#x %#x\n", f, k, behind[0],
+                   behind[4], want, f);
+            bad = 1;
+        }
+    }
+    b->texture_release(&t[0]);
+    b->texture_release(&t[1]);
+    b->pool_fini(&pool);
+    CHECK(!bad, "a compute-written pitch texture's storage is not what the dispatches made it");
+    CHECK(!async || *alone == DP_FRAMES / 2, "MKW_TEX_WB_ASYNC=1: %d of %d maps came back without the fence wait", *alone, DP_FRAMES / 2);
+    *frames = DP_FRAMES;
+    return 0;
+}
+
 // ---- wide pitch page part: the same, for a pitch texture larger than a page that still fills no whole write-watch
 // page. MKW 1.8.0's booth Yoshi bone keys on Mario Bros. Circuit: a 10x184 RGBA16F target, 0x5c00 bytes from 4 KiB into
 // a 16 KiB page, beside game objects the CPU writes after the render. With the PS5's 16 KiB watch pages the neighbour's
@@ -603,7 +762,10 @@ static int test_pitch_page_wide(const GfxBackend *b, uint8_t *guest, int *bytes)
     CHECK(b->fence_wait(f, 5000000000ull), "fence_wait of the wide pitch page submission timed out");
     m[PPW_NEIGH] = 2;   // after the render was recorded: the neighbour, not the texture
     b->cpu_synced(f);
-    int ok = !memcmp(t.mem, src, n) && m[PPW_NEIGH] == 2;
+    // Row by row: the copy's rows are tight, the storage's nvn_tex_linear_stride apart with padding nobody writes.
+    int ok = m[PPW_NEIGH] == 2;
+    for (int y = 0; y < PPW_H; y++)
+        ok &= !memcmp(t.mem + (size_t)y * nvn_tex_linear_stride(&t.d), src + (size_t)y * PPW_W * 4, PPW_W * 8);
     uint16_t got = *(const uint16_t *)t.mem;
     b->texture_release(&t);
     b->pool_fini(&pool);
@@ -878,6 +1040,7 @@ int probe_vkexec(void) {
     // HDR screen, encodes them in PQ) and no performance overlay (it draws over the top right corner)
     plat_setenv("MKW_HDR", "off");
     plat_setenv("MKW_PERF_OVERLAY", "off");
+    CHECK(dp_prepare(), "the dispatch part's shader could not be written to %s", dp_dir);
     const GfxBackend *b = &gfx_vulkan_backend;
     uint64_t heap = 0;
     CHECK(mem_set_heap_size(16ull << 20, &heap) == 0 && heap, "SetHeapSize 16 MiB");
@@ -895,6 +1058,11 @@ int probe_vkexec(void) {
     if (!bad) bad = test_pitch(b, guest, &pitch_bytes);
     int page_bytes = 0;
     if (!bad) bad = test_pitch_page(b, guest, &page_bytes);
+    int dp_alone = 0, dp_frames = 0;
+    if (!bad) bad = test_dispatch(b, guest, &dp_alone, &dp_frames);
+    if (dp_frames)
+        printf("probe-vkexec: dispatch part passed (two %dx%d compute-written pitch maps in turns, %d frames byte-exact after "
+               "the wait, %d of them without its own write-back)\n", DP_W, DP_W, dp_frames, dp_alone);
     int wide_bytes = 0;
     if (!bad) bad = test_pitch_page_wide(b, guest, &wide_bytes);
     int zero_bytes = 0;
@@ -909,6 +1077,9 @@ int probe_vkexec(void) {
     vk_exec_draw_shutdown();
     vk_exec_xfer_shutdown();
     vk_backend_shutdown();
+    char dp_spv_path[640], dp_res_path[640];
+    dp_paths(dp_spv_path, dp_res_path);
+    remove(dp_spv_path), remove(dp_res_path), remove(dp_dir);
     long errors = vk_validation_errors_total();
     if (bad || errors) {
         printf("probe-vkexec: FAILED (%s, %ld validation errors)\n",

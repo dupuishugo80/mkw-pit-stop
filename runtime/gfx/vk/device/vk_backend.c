@@ -1439,7 +1439,7 @@ static void vk_be_guest_read(uint64_t addr, uint64_t size) {
 // After a fence wait: the value is done, so its replay is too; a later submission the replay records meanwhile marks
 // its targets with a later fence, which write_back_small leaves alone. No drain.
 static void vk_be_cpu_synced(uint64_t fence) {
-    if (!vk_texture_small_dirty()) return;
+    if (!vk_texture_small_dirty(fence)) return;
     vk_sync_start();
     uint64_t t0 = (rt_trace & RT_TRACE_PERF) ? plat_now_ns() : 0, t1 = 0, t2 = 0;
     // The present thread is waited for only when an image has to be read: copies recorded with their dispatch
@@ -1487,6 +1487,7 @@ void vk_backend_shutdown(void) {
     replay_drain(DR_FINISH);
     gfx_exit_log();
     vk_present_drain();
+    vk_texture_wb_async_stop();   // it waits for submission parts
     vk_sync_shutdown();
     vk_rtstats_shutdown();
     vk_dump_shutdown();

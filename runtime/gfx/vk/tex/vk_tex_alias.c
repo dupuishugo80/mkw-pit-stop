@@ -233,6 +233,7 @@ const VkTexImage *vk_texture_get(const tex_t *t) {
 // Small render targets and pitch textures the CPU reads without NVN's invalidate (vk_texture_write_back_small);
 // small_pending: one may be dirty.
 int small_pending;
+uint64_t small_oldest = UINT64_MAX;
 
 // Without creating an entry (entry_of would: a capture asked about every registered texture and made images for
 // thousands nobody used).
@@ -268,7 +269,10 @@ static void gpu_written_locked(Tex *e, int fresh) {
     gpu_base_note(e);
     e->gpu_seq = ++gpu_writes;
     e->gpu_fence = f;
-    if (wb_at_fence(&e->t.d, e->t.L.size)) __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);
+    if (wb_at_fence(&e->t.d, e->t.L.size)) {
+        if (f < small_oldest) __atomic_store_n(&small_oldest, f, __ATOMIC_RELEASE);
+        __atomic_store_n(&small_pending, 1, __ATOMIC_RELEASE);
+    }
     own_add(e);
 }
 
