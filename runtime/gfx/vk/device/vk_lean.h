@@ -1,5 +1,6 @@
-// MKW_BARRIER_LEAN (default 0; "ab": in the B blocks): the replay's full barriers leave the GPU's L2 cache alone where
-// nothing needs it emptied. RADV only. This header holds the rules, no Vulkan calls (tests/runtime/test_barrier_lean.py).
+// MKW_BARRIER_LEAN (default 0, 1 in the PS5 profile; "ab": in the B blocks): the replay's full barriers leave the GPU's
+// L2 cache alone where nothing needs it emptied. RADV only. This header holds the rules, no Vulkan calls
+// (tests/runtime/test_barrier_lean.py).
 //
 // Why: RADV turns a memory barrier that names no image and has any write in its source access into INV_L2: the whole L2
 // (4 MiB on the PS5) written back and dropped (radv_src_access_flush, image NULL). The replay records one before every

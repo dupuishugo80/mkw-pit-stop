@@ -996,6 +996,11 @@ static const struct { const char *key, *value; } PS5[] = {
     // frames 130-189 ms -> 0.07-0.09 ms), 0 OOM reliefs.
     {"BACK_HOLD_ORDER", "1"},
     {"NVN_COPY_FAST", "1"},
+    // The replay's full barriers between draws and dispatches leave the GPU's L2 cache alone (gfx/vk/device/vk_lean.h).
+    // Four 120 s 1.9.0 races with four players, switching every 10 s, plain and inverted (lean-ab0..3, 29/12/2026): the
+    // GPU 21.3 -> 17.3 ms, the frame -2.45 ms in the mean and -1.88 in the median. Pictures at the same race seconds with
+    // it on and off showed no damage; a race watched by the user, clean.
+    {"BARRIER_LEAN", "1"},
     // The console's own controller: PlayStation icons rather than auto, which guesses from the pad's labels (Xbox when
     // it reports none), and the DualSense's vibration at 100 % (the table's 130 % suits PC pads; asked for by the user,
     // 24/11/2026). Both stay in Pit Stop > Controls.
