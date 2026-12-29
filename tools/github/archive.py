@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["internetarchive==5.12.1"]
+# dependencies = ["internetarchive==5.12.1", "requests"]
 # ///
 """Copies the project's GitHub presence to the Internet Archive: the git history and every issue, pull request,
 discussion and release as JSON in a dated item, each release's files in an item of their own, and the pages changed
@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import internetarchive as ia
+import requests
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "adriadam10/mkw-recomp")
 SLUG = REPO.replace("/", "-")
@@ -121,12 +122,34 @@ def metadata(title: str, description: str) -> dict:
     }
 
 
-def upload(identifier: str, files: dict[str, str], meta: dict, apply: bool) -> None:
-    print(f"{identifier}: {', '.join(files)}")
+def upload(identifier: str, files: dict[str, str], meta: dict, apply: bool) -> list[str]:
+    """Uploads one file at a time and returns those archive.org refuses for their content (HTTP 400), so that one does
+    not stop the rest: on 29/12/2026 it refused a zip that was whole («error checking archive file») and the run ended
+    there. Anything else (keys, network) still raises."""
+    print(f"{identifier}: {', '.join(files)}", flush=True)
+    refused = []
     if not apply:
-        return
-    for r in ia.upload(identifier, files=files, metadata=meta, retries=5, retries_sleep=30, verbose=False):
-        r.raise_for_status()
+        return refused
+    size = str(sum(Path(f).stat().st_size for f in files.values()))
+    for i, (name, path) in enumerate(files.items(), 1):
+        try:
+            for r in ia.upload(
+                identifier,
+                files={name: path},
+                metadata=meta,
+                headers={"x-archive-size-hint": size},
+                queue_derive=i == len(files),
+                retries=5,
+                retries_sleep=30,
+                verbose=False,
+            ):
+                r.raise_for_status()
+        except requests.HTTPError as e:
+            if e.response is None or e.response.status_code != 400:
+                raise
+            refused.append(name)
+            print(f"::warning::{identifier}: archive.org refused {name}: {e}", flush=True)
+    return refused
 
 
 def snapshot(bundle: Path, apply: bool) -> None:
@@ -142,21 +165,31 @@ def snapshot(bundle: Path, apply: bool) -> None:
             f"The git history of <a href='{URL}'>{URL}</a> (<code>git clone {bundle.name}</code>) and every issue, "
             "pull request, discussion and release on GitHub as JSON, copied the same day.",
         )
-        upload(f"github.com-{SLUG}_-_{day}", files, meta, apply)
+        if refused := upload(f"github.com-{SLUG}_-_{day}", files, meta, apply):
+            sys.exit(f"snapshot incomplete: {', '.join(refused)} refused")
 
 
 def releases(apply: bool) -> None:
-    """Each published release's files, once: an item per tag, skipped when it is already there."""
+    """Each published release's files, an item per tag: only those the item lacks, so a run cut short (the job's time
+    limit, a refused file) is completed by the next ones. archive.org lists a file some time after taking it, so an
+    item it is still working on is left for the next run instead of uploading the same files again."""
     for rel in api("releases?per_page=100"):
         if rel["draft"] or not rel["assets"]:
             continue
         identifier = f"{SLUG}-{rel['tag_name']}"
-        if ia.get_item(identifier).exists:
+        item = ia.get_item(identifier)
+        there = {(f["name"], int(f.get("size") or 0)) for f in item.files}
+        missing = [a["name"] for a in rel["assets"] if (a["name"], a["size"]) not in there]
+        if not missing:
+            continue
+        if item.item_metadata.get("pending_tasks"):
+            print(f"::warning::{identifier}: {len(missing)} files not listed yet, archive.org is still working on it")
             continue
         with tempfile.TemporaryDirectory() as tmp:
             if apply:
-                subprocess.run(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-D", tmp], check=True)
-            files = {a["name"]: str(Path(tmp) / a["name"]) for a in rel["assets"]}
+                only = [x for name in missing for x in ("-p", name)]
+                subprocess.run(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-D", tmp, *only], check=True)
+            files = {name: str(Path(tmp) / name) for name in missing}
             notes = (rel["body"] or "").replace("\n", "<br>")
             meta = metadata(
                 f"{REPO} {rel['tag_name']}", f"Release <a href='{rel['html_url']}'>{rel['tag_name']}</a>.<br>{notes}"
