@@ -1,7 +1,7 @@
 # Source of docs/project/roadmap.md (tools/docs/roadmap.py builds the page; `uv run cog -r -I tools/docs
 # docs/project/roadmap.md`). Keep it short: one line of state per item, the numbers live in performance.md and the
 # CHANGELOG. tools/docs/check.py fails when `updated` is more than 7 days older than the last commit of code.
-updated = "2026-12-22"
+updated = "2026-12-30"
 
 [[section]]
 title = "Nothing hangs the GPU"
@@ -29,7 +29,7 @@ items = [
 title = "60 fps in races"
 items = [
   "A race frame is a chain: the game's frame, then the Vulkan back end records its big submit, then the GPU runs it. Recording is on the critical path, so it needs less CPU.",
-  "Done: recording overlapped with the game, submits on their own thread, AMD GPU clocks held on Linux, waits by address, hybrid-CPU core placement, the shadow write-back compared with AVX2, the sweeps of recording copies cut into slices.",
+  "Done: recording overlapped with the game, submits on their own thread, AMD GPU clocks held on Linux, waits by address, hybrid-CPU core placement, the shadow write-back compared with AVX2, the sweeps of recording copies cut into slices; on the PS5 also compute maps written back off the game's main thread and barriers that keep the GPU's L2 cache.",
   "Next: recording in parallel (the texture lock has to be split first), the fence's completion work, the kernel's global lock, Windows hybrid-CPU placement. Profile-guided optimization of the game's code was tried ([#722](https://github.com/adriadam10/mkw-recomp/pull/722)) and gained nothing measurable on a Radeon 660M.",
 ]
 
