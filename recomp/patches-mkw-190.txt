@@ -274,3 +274,9 @@ site texheap main 93544 940f8d97 94de361f   # bl main+0x476ba0 -> host_texheap_a
 # Fixed resolution: same w9 flags and disabled path as 1.8.0; writes scale 1.0.
 set fixedres MKW_FIXED_RES 0
 site fixedres main 43b7d4 b9400009 52800009   # ldr w9, [x0] -> mov w9, #0
+
+# The score of one road step against every road of the course (main+0x2183410, called only here) in host code with the
+# same result to the bit (core/boot/road_score.c): between two Grand Prix races one job scored them for up to 175 ms on
+# the PS5 while the main thread waited (27/12/2026).
+set roadscore MKW_ROAD_SCORE 1
+site roadscore main 2182d20 940001bc 945a77f4   # bl main+0x2183410 -> host_road_score (page + 0xcf0)
