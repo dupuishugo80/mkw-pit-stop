@@ -438,7 +438,7 @@ static void chunk_add(const Pos *p, const VkExec *st) {
     c->ex0 = P.exbuf0[P.nch], c->op0 = P.plan_ops;
     c->pos = *p, c->ex = P.exbuf[P.nch], c->upd0 = P.nupd, c->cond0 = P.ncond, c->cb = VK_NULL_HANDLE, c->drops = 0;
     c->dimg0 = P.dimg_over || (P.depth_off && P.nch) ? -1 : P.ndimg;
-    c->done.n = 0, c->ulog.nhit = c->ulog.nhpos = 0;
+    c->done.n = c->done.readback = 0, c->ulog.nhit = c->ulog.nhpos = 0;
     memset(&c->counters, 0, sizeof c->counters);
     *c->ex = *st;
     if (P.nch == 1) P.ch0_draws += (uint64_t)(P.wdraws - (P.head_at > 0 ? P.head_at : 0));
@@ -929,7 +929,8 @@ static void send_ready(int wait) {
         }
         if (P.sent == from) return;
         VkCommandBuffer cbs[MAX_CHUNKS];
-        int ncb = 0;
+        int ncb = 0, readback = 0;
+        for (int k = from; k < P.sent; k++) readback |= P.ch[k].done.readback;
         for (int k = from; k < P.sent; k++)
             if (!P.ch[k].bad) cbs[ncb++] = P.ch[k].cb;
         // The part before ends outside a pass, and with its feedback-layout targets back in GENERAL: the chunks begin
@@ -942,6 +943,7 @@ static void send_ready(int wait) {
             P.first_ns += kern_now_ns() - P.t_job;
         }
         uint64_t s0 = perf ? kern_now_ns() : 0;
+        if (readback) vk_texture_readbacks_sent(P.fence, vk_sync_part_next());   // (MKW_TEX_WB_ASYNC)
         P.ex->cb = vk_sync_split_with(cbs, ncb);
         if (perf) sr_split_ns += kern_now_ns() - s0;
         if (!wait) return;

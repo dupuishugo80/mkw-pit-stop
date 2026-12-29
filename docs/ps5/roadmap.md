@@ -184,6 +184,11 @@ Until 20/11/2026 the PS5 ran races at 30 fps by default (its device profile; doc
   every full memory barrier with a write in its source, and the replay records one before each pass and dispatch.
   `MKW_BARRIER_LEAN` (1 in the PS5 profile) keeps L2 between draws and dispatches. Four 4-player races switching every
   10 s: GPU 21.3 -> 17.3 ms, the frame -2.45 ms (median -1.88), about 27 fps. One and two players were not measured.
+- **Done: the fence's write-back off the game's main thread** (29/12/2026, PS5 1.9.0). The maps a compute shader writes
+  for the game to read were copied to storage in `nvnSyncWait`, with the GPU idle. `MKW_TEX_WB_ASYNC` (1 in the PS5
+  profile) gives them to a thread once the part of the submission that holds them is done; the wait still does what is
+  left. Six 4-player races switching every 10 s: main's write-back 1.43 -> 0.35 ms, the frame -0.92 ms at the same race
+  second (95 % -1.16..-0.70). One to three players were not measured.
 - **Done, no frame gain: the zero scan skips what it already read.** Each hard pass read every frozen unit for zero
   pages (~1.5 GB, 9.3 ms a pass on the governor's thread, freeing almost nothing). `MKW_ZERO_SCAN_CACHE` (default 1)
   skips a unit found not all zero earlier in the same freeze (`mem_frozen` now returns the freeze's number). A/B on

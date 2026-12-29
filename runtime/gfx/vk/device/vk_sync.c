@@ -915,6 +915,11 @@ static _Thread_local VkCompletionList *defer_to;
 
 void vk_completion_defer(VkCompletionList *l) { defer_to = l; }
 
+void vk_sync_readback_note(uint64_t fence) {
+    if (defer_to) defer_to->readback = 1;   // a chunk: its part is known when it is sent (vk_exec_par.c send_ready)
+    else vk_texture_readbacks_sent(fence, vk_sync_part_next());   // in the part being recorded on this thread
+}
+
 void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg) {
     if (defer_to) {
         VkCompletionList *l = defer_to;
@@ -1120,6 +1125,19 @@ int vk_sync_issued_wait(uint64_t value, uint64_t timeout_ns) {
         plat_cond_wait_ns(&cv_work, &st_lock, timeout_ns - el);
     }
     int ok = issued >= value;
+    plat_mutex_unlock(&st_lock);
+    return ok;
+}
+
+int vk_sync_done_wait(uint64_t value, uint64_t timeout_ns) {
+    plat_mutex_lock(&st_lock);
+    uint64_t t0 = kern_now_ns();
+    while (done < value) {
+        uint64_t el = kern_now_ns() - t0;
+        if (el >= timeout_ns) break;
+        plat_cond_wait_ns(&cv_done, &st_lock, timeout_ns - el);
+    }
+    int ok = done >= value;
     plat_mutex_unlock(&st_lock);
     return ok;
 }

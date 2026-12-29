@@ -558,6 +558,7 @@ static const CfgRow rows[] = {
     K("TEX_UP_DUMP_DIR"),
     K("TEX_UP_LOG"),
     K("TEX_UP_LOG_AT"),
+    K("TEX_WB_ASYNC"),
     K("TEX_ZERO_LOG"),
     K("THAW_FAST"),
     K("TRACE_UBO"),
@@ -1001,6 +1002,11 @@ static const struct { const char *key, *value; } PS5[] = {
     // GPU 21.3 -> 17.3 ms, the frame -2.45 ms in the mean and -1.88 in the median. Pictures at the same race seconds with
     // it on and off showed no damage; a race watched by the user, clean.
     {"BARRIER_LEAN", "1"},
+    // The compute-written maps the game reads after its fence go back to storage on a thread of their own, not in
+    // nvnSyncWait on the game's main thread (gfx/vk/tex/vk_tex_wb.c). Six 120 s 1.9.0 races with four players, switching
+    // every 10 s, plain and inverted (wbasync-ab0..5, 29/12/2026): main's write-back 1.43 -> 0.35 ms a frame, the frame
+    // -0.92 ms at the same race second (95 % -1.16..-0.70), faster in all 24 stretches. Watched by the user, clean.
+    {"TEX_WB_ASYNC", "1"},
     // The console's own controller: PlayStation icons rather than auto, which guesses from the pad's labels (Xbox when
     // it reports none), and the DualSense's vibration at 100 % (the table's 130 % suits PC pads; asked for by the user,
     // 24/11/2026). Both stay in Pit Stop > Controls.

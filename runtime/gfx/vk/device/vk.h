@@ -782,10 +782,14 @@ void vk_sparse_load(const void *key, uint32_t klen, const void *p, uint64_t n);
 void vk_texture_storage_bound_locked(const VkTexImage *img);   // bound as a storage image in the recording submission
 uint64_t vk_texture_last_write(const tex_t *t);    // timeline value of the newest submission recorded to write it; 0: none
 size_t vk_texture_texel_span(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint64_t row, uint64_t img);   // bytes ReadTexels spans; 0 for a bad region
-int vk_texture_small_dirty(void);                   // a small or pitch mirrored target holds GPU texels its storage lacks
+// A small or pitch mirrored target rendered by work up to fence may hold GPU texels its storage lacks
+int vk_texture_small_dirty(uint64_t fence);
 // Writes those rendered by work up to fence back to storage: 1. read_images 0: only when none needs its image read from
 // the GPU, else 0 and nothing is written.
 int vk_texture_write_back_small(uint64_t fence, int read_images);
+// MKW_TEX_WB_ASYNC (vk_tex_wb.c): the submission's copies for the CPU are in its parts up to `part`; the helper's end
+void vk_texture_readbacks_sent(uint64_t fence, uint64_t part);
+void vk_texture_wb_async_stop(void);
 void vk_texture_debug(const VkTexImage *img, uint32_t *uploads, int *last_change, int *pages_written);   // vk_dump
 int vk_texture_slot_swz(int id, uint8_t swz[4]);    // vk_dump: swizzle of the descriptor in slot id
 int vk_texture_read_image(const tex_t *t, const view_t *v, const NVNcopyRegion *r, uint8_t *dst, uint64_t row,
@@ -874,6 +878,10 @@ int vk_sync_issued_wait(uint64_t value, uint64_t timeout_ns);   // 1 once value 
 // destroyed while a submission is still being recorded can wait for the parts already sent (vk_mem_note_submit).
 uint64_t vk_sync_part_done(void);          // newest part value the GPU reached
 void vk_sync_part_wait(uint64_t value);    // blocks until the GPU reached part value (submitted already)
+// A copy for the CPU was just recorded in submission fence (MKW_TEX_WB_ASYNC): vk_texture_readbacks_sent is called with
+// the part that holds it, now, or for a replay chunk when the chunk is sent (VkCompletionList.readback).
+void vk_sync_readback_note(uint64_t fence);
+int vk_sync_done_wait(uint64_t value, uint64_t timeout_ns);   // as vk_sync_fence_wait, outside its statistics
 void vk_sync_finish_submissions(void);     // every submitted value done
 void vk_sync_shutdown(void);               // finish, stop the completion thread, free the command buffers
 // The op-stream replay (vk_exec.c): records the command handles of one submission into cb, which the caller has
@@ -907,7 +915,7 @@ void vk_completion_add(uint64_t fence, void (*fn)(void *), void *arg);
 // MKW_REPLAY_PAR: while a list is set on a thread, its vk_completion_add calls go to the list instead, so the chunks
 // recorded on several threads hand their callbacks to the queue in op order (the caller adds each entry afterwards).
 typedef struct { uint64_t fence; void (*fn)(void *); void *arg; } VkCompletionEnt;
-typedef struct { VkCompletionEnt *e; int n, cap; } VkCompletionList;
+typedef struct { VkCompletionEnt *e; int n, cap, readback; } VkCompletionList;   // readback: vk_sync_readback_note's
 void vk_completion_defer(VkCompletionList *l);   // NULL: add at once again
 // gfx_vulkan_backend (vk_backend.c): presents go to a present thread and run after the submissions made before them.
 void rdoc_init(void);                     // runtime/rdoc.c: MKW_RDOC debug capture; before vkCreateInstance

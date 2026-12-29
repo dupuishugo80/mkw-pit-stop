@@ -373,6 +373,7 @@ enum { WB_SMALL = 64 << 10 };
 // the texels in place.
 static inline int wb_at_fence(const nvn_texdesc *d, uint64_t size) { return size <= WB_SMALL || nvn_tex_is_linear(d); }
 extern int small_pending;
+extern uint64_t small_oldest;   // no such target was rendered by older work and is still dirty; written under tex_lock
 Tex *entry_of(const tex_t *t);
 Tex *entries_at(uint64_t addr);   // the first entry at that storage address; the rest by next_at
 
