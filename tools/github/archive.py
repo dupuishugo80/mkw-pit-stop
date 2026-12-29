@@ -211,10 +211,12 @@ def save_page(page: str, auth: str) -> None:
 def wayback(hours: float, most: int, apply: bool) -> None:
     """Save Page Now for the pages changed in the last hours. A page it refuses is reported and the rest go on; the
     run fails only when nothing could be saved (bad keys, a code error), since partial saves are archive.org's limits
-    and the pages left out are retried on the next runs."""
+    and the pages left out are retried on the next runs. Nor does it fail when the day's cap for github.com is already
+    spent on the first page (29/12/2026): others used it up, and nothing here can change that."""
     auth = f"LOW {os.environ.get('IA_ACCESS_KEY_ID', '')}:{os.environ.get('IA_SECRET_ACCESS_KEY', '')}"
     pages = changed_pages(hours, most)
     saved = failed = in_a_row = 0
+    capped = False
     for i, page in enumerate(pages):
         print(page)
         if not apply:
@@ -227,6 +229,7 @@ def wayback(hours: float, most: int, apply: bool) -> None:
             in_a_row = 0
         except DayCapReached as e:
             print(f"  stopping: {e}", file=sys.stderr)
+            capped = True
             break
         except Exception as e:  # noqa: BLE001 - one refused page must not stop the others
             failed += 1
@@ -239,7 +242,7 @@ def wayback(hours: float, most: int, apply: bool) -> None:
         return
     summary = f"Wayback: {saved} of {len(pages)} pages saved, {failed} refused, the rest left for the next run"
     print(f"::warning::{summary}" if saved < len(pages) else summary)
-    if pages and not saved:
+    if pages and not saved and (failed or not capped):
         sys.exit("no page saved")
 
 
