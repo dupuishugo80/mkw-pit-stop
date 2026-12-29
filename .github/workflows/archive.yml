@@ -3,7 +3,8 @@ name: Archive
 # tools/github/archive.py once a day: the git history and every issue, pull request, discussion and release as JSON to
 # a dated archive.org item, each new release's files to an item of their own, and the pages changed since yesterday to
 # the Wayback Machine, so the project outlives a takedown or a suspended account (Hookshot, 13/11/2026).
-# Needs the IA_ACCESS_KEY_ID and IA_SECRET_ACCESS_KEY secrets (archive.org/account/s3.php).
+# Needs the IA_ACCESS_KEY_ID and IA_SECRET_ACCESS_KEY secrets (archive.org/account/s3.php). Without either, as in a
+# fork, it copies nothing and says so in a warning: a run that cannot work must not mail a failure every day.
 on:
   schedule:
     - cron: "41 3 * * *"
@@ -29,7 +30,24 @@ env:
   IA_SECRET_ACCESS_KEY: ${{ secrets.IA_SECRET_ACCESS_KEY }}
 
 jobs:
+  # A job's `if` cannot read secrets, so this one passes on whether there are any. One key alone still goes on and
+  # fails: that is a mistake in the setup, not a repository without an archive.org account.
+  keys:
+    runs-on: ubuntu-latest
+    outputs:
+      found: ${{ steps.look.outputs.found }}
+    steps:
+      - id: look
+        run: |
+          if [ -n "$IA_ACCESS_KEY_ID$IA_SECRET_ACCESS_KEY" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No archive.org keys (IA_ACCESS_KEY_ID, IA_SECRET_ACCESS_KEY): nothing archived"
+          fi
+
   items:
+    needs: keys
+    if: needs.keys.outputs.found == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -45,6 +63,8 @@ jobs:
         run: uv run tools/github/archive.py releases --apply
 
   wayback:
+    needs: keys
+    if: needs.keys.outputs.found == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
