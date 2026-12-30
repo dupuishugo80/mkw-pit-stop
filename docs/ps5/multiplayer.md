@@ -41,7 +41,7 @@ Found with the executable database (`tools/analisis/bin/q.py`):
   and `nn::ldn::Initialize`: no nifm.** So nifm stays offline whatever `local_wireless` says.
 - **ldn**: the game imports 25 `nn::ldn` calls, the Switch 1 names (`Scan`, `CreateNetwork[Private]`,
   `Connect[Private]`, `SetAdvertiseData`, `SetStationAcceptPolicy`, `Reject`, `GetNetworkInfo`, `GetIpv4Address`,
-  `AttachStateChangeEvent`, ...); the SDK reaches them through the same `ldn:u` service as on the Switch 1 (`sdk+0xb9e6c4`).
+  `AttachStateChangeEvent`, ...), and 1.9.0 one more, `SetProtocol`; the SDK reaches them through the same `ldn:u` service as on the Switch 1 (`sdk+0xb9e6c4`).
   The callers are PIA's local communication layer (`main+0x1540348..0x15445xx`: create at `main+0x1541434`,
   `main+0x1542ad0`; scan at `main+0x1542320`).
 - **Game traffic**: Nintendo's PIA (`nn::pia`, "Pia ReceiveThreadStream", "pia transport heap") over UDP sockets on the
