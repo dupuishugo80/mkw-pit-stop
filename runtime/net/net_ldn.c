@@ -459,6 +459,10 @@ static void ov_accept_filter(Cpu *c) {
     ret_x(c, g_state == LDN_STATE_AP || g_state == LDN_STATE_AP_CREATED ? 0 : R_INVALID_STATE);
 }
 
+// Result SetProtocol(Protocol): 1.9.0 picks the radio protocol after Initialize and gives up unless this succeeds. The
+// session runs over UDP whichever it is. Without it the SDK's own ran and read its null service object.
+static void ov_set_protocol(Cpu *c) { ret_x(c, g_state == LDN_STATE_NONE ? R_INVALID_STATE : 0); }
+
 // Result Reject(Ipv4Address)
 static void ov_reject(Cpu *c) {
     uint32_t ip = (uint32_t)arg_x(c, 0);
@@ -799,5 +803,6 @@ HOST_OVERRIDE("_ZN2nn3ldn20GetSecurityParameterEPNS0_17SecurityParameterE", ov_s
 HOST_OVERRIDE("_ZN2nn3ldn16SetAdvertiseDataEPKvm", ov_advertise);
 HOST_OVERRIDE("_ZN2nn3ldn20AddAcceptFilterEntryENS0_10MacAddressE", ov_accept_filter);
 HOST_OVERRIDE("_ZN2nn3ldn22SetStationAcceptPolicyENS0_12AcceptPolicyE", ov_accept_policy);
+HOST_OVERRIDE("_ZN2nn3ldn11SetProtocolENS0_8ProtocolE", ov_set_protocol);
 HOST_OVERRIDE("_ZN2nn3ldn6RejectENS0_11Ipv4AddressE", ov_reject);
 HOST_OVERRIDE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", ov_attach_event);
