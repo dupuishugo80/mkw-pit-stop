@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import plistlib
 import shutil
@@ -257,9 +258,10 @@ def copy_sources(src_root: Path) -> None:
     (src_root / "FILES").write_text("".join(f"{f}\n" for f in files), encoding="utf-8")
 
 
-REL = "https://github.com/exploitizm/mkw-pit-stop/releases/download/ps5-0.5.1/"
+RELEASE = "0.5.1"   # the release whose Linux builder the bundle comes from
+REL = f"https://github.com/exploitizm/mkw-pit-stop/releases/download/ps5-{RELEASE}/"
 BOOTSTRAP_PINS = {
-    "bundle": (REL + "mkw-pit-stop-0.5.1-ps5-builder-linux-x86_64.tar.zst",
+    "bundle": (REL + f"mkw-pit-stop-{RELEASE}-ps5-builder-linux-x86_64.tar.zst",
                "c8f714d659ad43d11d733de0681286d708b26d26e56a5b744b8163b6eac6d70f"),
     "vulkan": (REL + "ps5-vulkan-7f492b4c6f67.tar.gz",
                "b9cd0e232595e381392262b089aa2d527493d8923d623b341163f06e8f8f01a7"),
@@ -274,9 +276,18 @@ BOOTSTRAP_PINS = {
 }
 
 
+def bundle_release(bundle: Path) -> str:
+    """The release a ps5-bundle folder was packed for (release_ps5.py writes it), or "" when it is not a whole one."""
+    try:
+        version = json.loads((bundle / "pitstop-runtime.json").read_text(encoding="utf-8"))["port_version"]
+    except (OSError, ValueError, KeyError):
+        return ""
+    return version if (bundle / "loader-inventory.o").is_file() else ""
+
+
 def ensure_ps5_bundle(bundle_arg: str | None) -> None:
     dst = CACHE / "ps5-bundle"
-    if (dst / "loader-inventory.o").is_file():
+    if not bundle_arg and bundle_release(dst) == RELEASE:   # an older release's bundle is replaced, not reused
         return
     if bundle_arg:
         shutil.rmtree(dst, ignore_errors=True)
@@ -289,8 +300,9 @@ def ensure_ps5_bundle(bundle_arg: str | None) -> None:
     tmp.mkdir(parents=True)
     # bsdtar handles the zstd archive; skip terminfo, whose links loop on case-insensitive volumes
     subprocess.run(["tar", "-xf", str(fetch(url, want)), "-C", str(tmp), "--exclude", "*/terminfo/*"], check=True)
-    tops = list(tmp.iterdir())
-    root = tops[0] if len(tops) == 1 and tops[0].is_dir() else tmp
+    root = next(tmp.glob("*/setup/ps5-bundle"), None)   # the package holds the whole builder, this is one folder of it
+    if root is None or bundle_release(root) != RELEASE:
+        sys.exit(f"{url}: no ps5-bundle of {RELEASE} in it")
     shutil.rmtree(dst, ignore_errors=True)
     root.rename(dst)
     shutil.rmtree(tmp, ignore_errors=True)
@@ -637,7 +649,7 @@ def package_dmg(app_dir: Path, version: str) -> Path:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--version", default="0.5.1")
+    ap.add_argument("--version", default=RELEASE)
     ap.add_argument("--stage-only", action="store_true", help="Only stage setup/ toolchain and run dual-arch checks")
     ap.add_argument("--bundle", help="Use an already extracted ps5-bundle directory instead of downloading")
     ap.add_argument("--vulkan", help="Use an already extracted PS5_Vulkan source tree instead of downloading")
